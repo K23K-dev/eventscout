@@ -17,4 +17,4 @@ It runs as the second stage of `pnpm ingest`.
 - **Throughput and failure.** Eight requests run at once, in chunks of 40 that are each stored in one transaction. A provider error (outage, rate limit, bad key) stops the run after the current chunk; the next run picks up where this one left off.
 - **The search index follows.** Each new enrichment requeues the matching index jobs, so the next indexing stage re-embeds those events with their summary and topics.
 
-The run report (`candidates`, `enriched`, `rejected`, `requeued`, token counts, `errors`) is printed with the import report. The workflow summary shows it.
+The run report (`enriched`, `rejected`, token counts, `errors`) is printed with the import report. The workflow summary shows it.

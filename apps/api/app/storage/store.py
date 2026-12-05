@@ -6,7 +6,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
 
-from app.storage.models import EventContent, EventObservation, Source, SourceInput
+from app.storage.models import EventContent, EventObservation, SourceInput
 
 _CONTENT_COLUMNS = tuple(EventContent.model_fields)
 _COLUMN_NAMES = sql.SQL(", ").join(sql.Identifier(name) for name in _CONTENT_COLUMNS)
@@ -22,22 +22,22 @@ class EventStore:
     def __init__(self, connection: AsyncConnection[dict[str, Any]]) -> None:
         self._connection = connection
 
-    async def upsert_source(self, source: SourceInput) -> Source:
-        async with self._connection.transaction():
-            cursor = await self._connection.execute(
-                """
-                INSERT INTO eventscout.sources (slug, publisher, name, url)
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (slug) DO UPDATE SET
-                    publisher = EXCLUDED.publisher, name = EXCLUDED.name,
-                    url = EXCLUDED.url, updated_at = clock_timestamp()
-                RETURNING id, slug, publisher, name, url
-                """,
-                (source.slug, source.publisher, source.name, str(source.url)),
-            )
-            row = await cursor.fetchone()
-            assert row is not None
-            return Source.model_validate(row)
+    async def upsert_source(self, source: SourceInput) -> UUID:
+        """The source's ID; one statement, so it needs no explicit transaction."""
+        cursor = await self._connection.execute(
+            """
+            INSERT INTO eventscout.sources (slug, publisher, name, url)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (slug) DO UPDATE SET
+                publisher = EXCLUDED.publisher, name = EXCLUDED.name,
+                url = EXCLUDED.url, updated_at = clock_timestamp()
+            RETURNING id
+            """,
+            (source.slug, source.publisher, source.name, str(source.url)),
+        )
+        row = await cursor.fetchone()
+        assert row is not None
+        return UUID(str(row["id"]))
 
     async def upsert_group(
         self,

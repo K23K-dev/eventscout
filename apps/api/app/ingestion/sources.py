@@ -14,11 +14,9 @@ from app.ingestion import (
     chambermaster,
     communico,
     gatech,
-    library,
     localist,
     nature,
     puppetry,
-    tech_village,
     tribe,
     trumba,
 )
@@ -47,13 +45,6 @@ def _source(slug: str, publisher: str, name: str, url: str, collect: Collector) 
 SOURCES = {
     source.config.slug: source
     for source in (
-        _source(
-            "gt-library",
-            "Georgia Tech",
-            "Georgia Tech Library",
-            "https://library.gatech.edu/events-workshops",
-            library.collect,
-        ),
         _source(
             "gt-calendar",
             "Georgia Tech",
@@ -111,13 +102,6 @@ SOURCES = {
             nature.collect_trees,
         ),
         _source(
-            "south-fork-conservancy",
-            "South Fork Conservancy",
-            "South Fork Conservancy Events",
-            nature.SOUTH_FORK_URL,
-            nature.collect_south_fork,
-        ),
-        _source(
             "piedmont-park",
             "Piedmont Park Conservancy",
             "Piedmont Park Events",
@@ -125,13 +109,6 @@ SOURCES = {
             partial(
                 tribe.collect, api_url="https://piedmontpark.org/wp-json/tribe/events/v1/events"
             ),
-        ),
-        _source(
-            "atlanta-tech-village",
-            "Atlanta Tech Village",
-            "Atlanta Tech Village Events",
-            "https://atlantatechvillage.com/events",
-            tech_village.collect,
         ),
         _source(
             "travel-cobb",

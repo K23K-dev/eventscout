@@ -1,8 +1,8 @@
-"""Public HTML calendars for local conservation and volunteering events."""
+"""Trees Atlanta's public HTML calendar of conservation and volunteering events."""
 
 import re
-from datetime import UTC, date, datetime
-from urllib.parse import parse_qs, urljoin, urlsplit
+from datetime import date, datetime
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -14,7 +14,6 @@ from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
 from app.storage.models import EventContent
 
 TREES_URL = "https://www.treesatlanta.org/get-involved/events/"
-SOUTH_FORK_URL = "https://southforkconservancy.org/events"
 
 
 def _tree_event(card: Tag, month: date) -> ParsedEvent:
@@ -74,52 +73,4 @@ async def collect_trees(
             if "online store closes" not in text(card, "h3").casefold():
                 with result.issue_if_fails(None):
                     result.events.append(_tree_event(card, month))
-    return result
-
-
-def _south_fork_event(card: Tag) -> ParsedEvent:
-    anchor = card.select_one(".eventlist-title-link[href]")
-    export = card.select_one(".eventlist-meta-export-google[href]")
-    if anchor is None or export is None:
-        raise ValueError("Missing event link or dated calendar export")
-    url = urljoin(SOUTH_FORK_URL, str(anchor["href"]))
-    if urlsplit(url).hostname != "southforkconservancy.org":
-        raise ValueError("Unexpected event URL")
-    # The card's Google Calendar link carries the UTC times; nothing else is fetched.
-    query = parse_qs(urlsplit(str(export["href"])).query)
-    dates = query.get("dates", [""])[0].split("/")
-    if len(dates) != 2:
-        raise ValueError("Missing event dates")
-    begins, finishes = (
-        datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC) for value in dates
-    )
-    venue = query.get("location", [None])[0]
-    address = card.select_one(".eventlist-meta-address")
-    if address is not None:
-        label = " ".join(
-            str(string).strip() for string in address.find_all(string=True, recursive=False)
-        )
-        venue = ", ".join(part for part in (label.strip(), venue) if part)
-    content = EventContent(
-        title=text(anchor),
-        description=text(card, ".eventlist-excerpt"),
-        starts_at=begins,
-        ends_at=finishes if finishes > begins else None,
-        venue=venue,
-        location_kind=location_kind(venue),
-        tags=["outdoors", "community"],
-        source_url=HttpUrl(url),
-    )
-    return ParsedEvent(urlsplit(url).path, content)
-
-
-async def collect_south_fork(
-    client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
-) -> SourceCollection:
-    document = BeautifulSoup(await fetch_bytes(client, SOUTH_FORK_URL), "html.parser")
-    cards = document.select("article.eventlist-event")
-    result = SourceCollection(records_seen=len(cards))
-    for card in cards:
-        with result.issue_if_fails(None):
-            result.events.append(_south_fork_event(card))
     return result

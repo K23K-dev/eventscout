@@ -25,7 +25,6 @@ _PRIORITY = {slug: index for index, slug in enumerate(SOURCES)}
 @dataclass
 class SourceReport:
     source: str
-    publisher: str
     records_seen: int = 0
     issues: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -185,10 +184,7 @@ async def run_import(settings: Settings, *, source_names: list[str] | None = Non
     report = ImportReport(
         window_start=start.isoformat(),
         window_end=end.isoformat(),
-        sources=[
-            SourceReport(source=source.config.slug, publisher=source.config.publisher)
-            for source in sources
-        ],
+        sources=[SourceReport(source=source.config.slug) for source in sources],
     )
     async with connect_database(settings) as connection:
         cursor = await connection.execute(
@@ -202,7 +198,7 @@ async def run_import(settings: Settings, *, source_names: list[str] | None = Non
         source_ids: dict[str, UUID] = {}
         catalog = await _catalog(connection)
         for source in sources:
-            source_ids[source.config.slug] = (await store.upsert_source(source.config)).id
+            source_ids[source.config.slug] = await store.upsert_source(source.config)
         observations = await _collect(sources, start, end, report)
         observed_at = datetime.now(UTC)
         groups = _groups(observations, catalog, start, end, report)

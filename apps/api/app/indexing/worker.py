@@ -30,11 +30,8 @@ _CONTENT_COLUMNS = sql.SQL(", ").join(
 
 @dataclass
 class IndexReport:
-    requeued: int = 0
-    claimed: int = 0
     embedded: int = 0
     removed: int = 0
-    superseded: int = 0
     tokens: int = 0
     errors: list[str] = field(default_factory=list)
 
@@ -87,9 +84,9 @@ def vector_metadata(content: EventContent, bounds: tuple[datetime, datetime]) ->
 
 async def requeue(
     connection: AsyncConnection[dict[str, Any]], content_hashes: list[str] | None = None
-) -> int:
+) -> None:
     """Queue events' current versions again, all or those with the given content hashes."""
-    cursor = await connection.execute(
+    await connection.execute(
         """UPDATE eventscout.index_jobs j SET
                status = 'pending', attempts = 0, available_at = clock_timestamp(),
                locked_at = NULL, finished_at = NULL, last_error = NULL
@@ -99,7 +96,6 @@ async def requeue(
              AND (%(hashes)s::text[] IS NULL OR e.content_hash = ANY(%(hashes)s::text[]))""",
         {"hashes": content_hashes},
     )
-    return cursor.rowcount
 
 
 async def run_indexing(settings: Settings, *, reindex: bool = False) -> IndexReport:
@@ -120,17 +116,17 @@ async def run_indexing(settings: Settings, *, reindex: bool = False) -> IndexRep
                     }
                 },
             )
-        requeued = await requeue(connection) if reindex else 0
+        if reindex:
+            await requeue(connection)
         async with await pinecone.index(settings.pinecone_index) as index:
-            report = await _drain(connection, openai, index)
-            report.requeued = requeued
-            return report
+            return await _drain(connection, openai, index)
 
 
 async def _drain(
     connection: AsyncConnection[dict[str, Any]], openai: AsyncOpenAI, index: AsyncIndex
 ) -> IndexReport:
     report = IndexReport()
+    processed = 0
     # A crashed run leaves its claimed batch in processing; return it after a grace period.
     await connection.execute(
         """UPDATE eventscout.index_jobs SET status = 'pending', locked_at = NULL
@@ -150,7 +146,7 @@ async def _drain(
         jobs = await cursor.fetchall()
         if not jobs:
             break
-        report.claimed += len(jobs)
+        processed += len(jobs)
         try:
             await _apply(connection, openai, index, jobs, report)
         except (OpenAIError, PineconeError, TimeoutError) as exc:
@@ -158,8 +154,8 @@ async def _drain(
             report.errors.append(error)
             await _retry_later(connection, [job["id"] for job in jobs], error)
             break  # A provider outage would fail every batch; the next run retries.
-        if report.claimed % 1000 < len(jobs):
-            logger.info("Processed %s index jobs", report.claimed)
+        if processed % 1000 < len(jobs):
+            logger.info("Processed %s index jobs", processed)
     # Events leave the catalog once they end, without a content change to queue a job.
     try:
         response = await index.documents.delete(
@@ -192,12 +188,10 @@ async def _apply(
     now = datetime.now(UTC)
     upserts: list[tuple[UUID, EventContent, tuple[datetime, datetime], str]] = []
     removed: list[str] = []
-    superseded = 0
     for job in jobs:
         event = events[job["event_id"]]
         if event["content_version"] != job["content_version"]:
-            superseded += 1  # The newer version has its own job.
-            continue
+            continue  # The newer version has its own job.
         content = EventContent.model_validate(
             {name: event[name] for name in EventContent.model_fields}
         )
@@ -238,7 +232,6 @@ async def _apply(
     )
     report.embedded += len(upserts)
     report.removed += len(removed)
-    report.superseded += superseded
 
 
 async def _retry_later(

@@ -33,13 +33,11 @@ EventStore.upsert_group, 4 writers                 storage/
 | Adapter | Format | Calendars |
 | --- | --- | --- |
 | `gatech.py` | RSS category feeds | Georgia Tech campus calendar |
-| `library.py` | Paginated HTML listing + Drupal detail pages | Georgia Tech Library |
 | `trumba.py` | Trumba JSON, the whole window in one request, well under its 1,000-event cap | Emory |
 | `localist.py` | Localist iCalendar exports | Georgia State, Kennesaw State, Agnes Scott |
 | `communico.py` | Per-branch iCalendar exports, merged per library system | DeKalb and Gwinnett public libraries |
-| `nature.py` | HTML month views; a Squarespace list read through its calendar-export links | Trees Atlanta, South Fork Conservancy |
+| `nature.py` | HTML month views | Trees Atlanta |
 | `tribe.py` | The Events Calendar REST API | Piedmont Park, Cobb Travel & Tourism, ArtsATL |
-| `tech_village.py` | Webflow listing + detail pages | Atlanta Tech Village |
 | `chambermaster.py` | ChamberMaster month grids + detail pages, timed events only | DeKalb and Greater Perimeter chambers |
 | `carbonhouse.py` | Venue month listings + showing pages | Atlanta Symphony, Fox Theatre, State Farm Arena |
 | `puppetry.py` | Month calendar, read with the publisher's 30-second delay | Center for Puppetry Arts |

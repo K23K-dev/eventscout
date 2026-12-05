@@ -3,12 +3,13 @@
 import hashlib
 import json
 import re
-from datetime import UTC, date, datetime
-from typing import Any, Literal, Self
+from datetime import UTC, date
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -22,6 +23,8 @@ from pydantic import (
 # Every calendar publishes Atlanta wall-clock times.
 ATLANTA = ZoneInfo("America/New_York")
 _CANCELLED_TITLE = re.compile(r"^[\s*\[(]*(?:cancelled|canceled)\b", re.I)
+# Timestamps must carry a timezone; they are stored in UTC.
+UtcDatetime = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
 
 
 class _FrozenModel(BaseModel):
@@ -37,15 +40,11 @@ class SourceInput(_FrozenModel):
     url: HttpUrl
 
 
-class Source(SourceInput):
-    id: UUID
-
-
 class EventContent(_FrozenModel):
     title: str = Field(min_length=1)
     description: str = ""
-    starts_at: AwareDatetime | None = None
-    ends_at: AwareDatetime | None = None
+    starts_at: UtcDatetime | None = None
+    ends_at: UtcDatetime | None = None
     all_day: bool = False
     start_date: date | None = None
     end_date: date | None = None
@@ -68,11 +67,6 @@ class EventContent(_FrozenModel):
         if isinstance(data, dict) and _CANCELLED_TITLE.match(str(data.get("title", ""))):
             return {**data, "status": "cancelled"}
         return data
-
-    @field_validator("starts_at", "ends_at")
-    @classmethod
-    def normalize_time(cls, value: datetime | None) -> datetime | None:
-        return value.astimezone(UTC) if value is not None else None
 
     @field_validator("timezone")
     @classmethod
@@ -125,11 +119,6 @@ class EventObservation(_FrozenModel):
     source_id: UUID
     external_id: str = Field(min_length=1)
     content: EventContent
-    observed_at: AwareDatetime
-    source_updated_at: AwareDatetime | None = None
+    observed_at: UtcDatetime
+    source_updated_at: UtcDatetime | None = None
     raw_payload: JsonValue = Field(default_factory=dict)
-
-    @field_validator("observed_at", "source_updated_at")
-    @classmethod
-    def normalize_time(cls, value: datetime | None) -> datetime | None:
-        return value.astimezone(UTC) if value is not None else None

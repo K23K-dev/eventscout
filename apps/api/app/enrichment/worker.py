@@ -38,10 +38,8 @@ class Enrichment(BaseModel):
 
 @dataclass
 class EnrichReport:
-    candidates: int = 0
     enriched: int = 0
     rejected: int = 0
-    requeued: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     errors: list[str] = field(default_factory=list)
@@ -75,7 +73,6 @@ async def run_enrichment(settings: Settings, *, limit: int = 500) -> EnrichRepor
             (PROMPT_VERSION, limit),
         )
         rows = await cursor.fetchall()
-        report.candidates = len(rows)
         semaphore = asyncio.Semaphore(_CONCURRENCY)
 
         async def enrich(row: dict[str, Any]) -> tuple[str, Enrichment] | Exception | None:
@@ -106,8 +103,8 @@ async def run_enrichment(settings: Settings, *, limit: int = 500) -> EnrichRepor
                         ],
                     )
                 report.enriched += len(done)
-                report.requeued += await requeue(connection, [hash_ for hash_, _ in done])
-                logger.info("Enriched %s of %s events", report.enriched, report.candidates)
+                await requeue(connection, [hash_ for hash_, _ in done])
+                logger.info("Enriched %s of %s events", report.enriched, len(rows))
             if failure := next((r for r in results if isinstance(r, Exception)), None):
                 # An outage would fail every call; stop and let the next run retry.
                 report.errors.append(f"{type(failure).__name__}: {failure}"[:500])
