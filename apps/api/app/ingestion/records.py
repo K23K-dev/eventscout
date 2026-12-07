@@ -1,8 +1,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from datetime import datetime
 
 import httpx
 from pydantic import ValidationError
@@ -16,7 +15,6 @@ _RECORD_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, TypeError, LookupEr
 class ParsedEvent:
     external_id: str
     content: EventContent
-    source_updated_at: datetime | None = None
     image_url: str | None = None
     source_url_is_collection: bool = False
 
@@ -55,15 +53,7 @@ def issue_message(exc: BaseException) -> str:
 
 
 def in_window(content: EventContent, start: datetime, end: datetime) -> bool:
-    if content.start_date is not None:
-        timezone = ZoneInfo(content.timezone)
-        begins = datetime.combine(content.start_date, time.min, timezone)
-        finishes = datetime.combine(
-            content.end_date or content.start_date + timedelta(days=1), time.min, timezone
-        )
-        return begins < end and finishes > start
-    if content.starts_at is None:
+    if (bounds := content.bounds()) is None:
         return False
-    return content.starts_at < end and (
-        content.ends_at > start if content.ends_at else content.starts_at >= start
-    )
+    begins, finishes = bounds
+    return begins < end and (finishes > start if finishes > begins else begins >= start)

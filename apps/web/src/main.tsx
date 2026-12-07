@@ -22,7 +22,7 @@ createRoot(document.getElementById('root')!).render(
           <Routes>
             <Route path="/" element={<Discover />} />
             <Route path="/events/:eventId" element={<EventDetail />} />
-            <Route path="/ask/:conversationId?" element={<Ask />} />
+            <Route path="/ask" element={<Ask />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </PageShell>

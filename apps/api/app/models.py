@@ -1,9 +1,8 @@
 import hashlib
 import json
-from datetime import UTC, date
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal, Self
-from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from pydantic import (
     AfterValidator,
@@ -12,7 +11,6 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
-    JsonValue,
     field_validator,
     model_validator,
 )
@@ -22,16 +20,13 @@ UtcDatetime = Annotated[AwareDatetime, AfterValidator(lambda value: value.astime
 
 
 class _FrozenModel(BaseModel):
-    model_config = ConfigDict(
-        frozen=True, extra="forbid", str_strip_whitespace=True, allow_inf_nan=False
-    )
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
 
 class SourceInput(_FrozenModel):
-    slug: str = Field(min_length=1)
-    publisher: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    url: HttpUrl
+    slug: str
+    publisher: str
+    url: str
 
 
 class EventContent(_FrozenModel):
@@ -61,15 +56,6 @@ class EventContent(_FrozenModel):
         if title.lstrip(" *[(").casefold().startswith(("cancelled", "canceled")):
             return {**data, "status": "cancelled"}
         return data
-
-    @field_validator("timezone")
-    @classmethod
-    def validate_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError("timezone must be an IANA timezone") from exc
-        return value
 
     @field_validator("audience", "tags")
     @classmethod
@@ -103,15 +89,17 @@ class EventContent(_FrozenModel):
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
-            allow_nan=False,
         )
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
-
-class EventObservation(_FrozenModel):
-    source_id: UUID
-    external_id: str = Field(min_length=1)
-    content: EventContent
-    observed_at: UtcDatetime
-    source_updated_at: UtcDatetime | None = None
-    raw_payload: JsonValue = Field(default_factory=dict)
+    def bounds(self) -> tuple[datetime, datetime] | None:
+        if self.start_date is not None:
+            zone = ZoneInfo(self.timezone)
+            end = self.end_date or self.start_date + timedelta(days=1)
+            return (
+                datetime.combine(self.start_date, time.min, zone),
+                datetime.combine(end, time.min, zone),
+            )
+        if self.starts_at is None:
+            return None
+        return self.starts_at, self.ends_at or self.starts_at

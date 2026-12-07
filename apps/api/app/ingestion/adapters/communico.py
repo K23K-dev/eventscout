@@ -55,7 +55,6 @@ def _parse_event(event: Event, base: str) -> ParsedEvent:
     ):
         starts = starts.astimezone(ATLANTA).date()
         ends = ends.astimezone(ATLANTA).date() + timedelta(days=1)
-    modified = calendar_date(event, "LAST-MODIFIED")
     venue = calendar_text(event, "LOCATION").strip(" -")
     status = calendar_text(event, "STATUS").upper()
     all_day = not isinstance(starts, datetime)
@@ -73,7 +72,7 @@ def _parse_event(event: Event, base: str) -> ParsedEvent:
         source_url=HttpUrl(f"{base}/event/{uid}"),
         status="cancelled" if status == "CANCELLED" else "scheduled",
     )
-    return ParsedEvent(uid, content, modified if isinstance(modified, datetime) else None)
+    return ParsedEvent(uid, content)
 
 
 async def collect(

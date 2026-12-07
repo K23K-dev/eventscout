@@ -232,7 +232,7 @@ function EventInformation({ event }: { event: Event }) {
                   target="_blank"
                   rel="noreferrer"
                 >
-                  {source.name}
+                  {source.publisher}
                 </a>
               </span>
             ))}

@@ -1,33 +1,19 @@
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterable, Coroutine
-from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from collections.abc import AsyncIterable
 from datetime import datetime
-from typing import Annotated, Any
-from uuid import UUID
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from openai import AsyncOpenAI
 from pinecone import AsyncPinecone
-from psycopg import AsyncConnection
-from psycopg import Error as DatabaseError
 
-from app.assistant.auth import InvalidToken, KeysUnavailable, TokenVerifier
-from app.assistant.graph import MAX_CARDS, Services, Turn, build_graph, run_turn, turn_result
-from app.assistant.intent import SearchState
-from app.assistant.models import (
-    ConversationDetail,
-    ConversationSummary,
-    TurnAnswer,
-    TurnRequest,
-    TurnView,
-)
-from app.assistant.store import ConversationStore, TurnInProgress
+from app.assistant.auth import InvalidToken, TokenVerifier
+from app.assistant.graph import MAX_CARDS, Turn, build_graph
+from app.assistant.models import TurnAnswer, TurnRequest
 from app.database import connect_database
-from app.events.repository import EventRepository
 from app.models import ATLANTA
 from app.settings import Settings
 
@@ -36,38 +22,15 @@ logger = logging.getLogger(__name__)
 _FAILED = "Something went wrong answering that. Please try again."
 
 
-class AnswerTasks:
-    def __init__(self) -> None:
-        self._tasks: set[asyncio.Task[None]] = set()
-        self.writing = asyncio.Semaphore(2)
-
-    def spawn(self, work: Coroutine[Any, Any, None]) -> None:
-        task = asyncio.create_task(work)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    def cancel(self) -> None:
-        for task in self._tasks:
-            task.cancel()
-
-
-@dataclass
-class StartedTurn:
-    owner: UUID
-    conversation_id: UUID
-    turn_id: UUID
-    message: str
-    previous: SearchState | None
-
-
-def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter:
+def create_assistant_router(settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api")
     bearer = HTTPBearer(auto_error=False)
     verifier = TokenVerifier(settings.supabase_url) if settings.supabase_url else None
+    writing = asyncio.Semaphore(2)
 
-    async def current_owner(
+    async def signed_in(
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    ) -> UUID:
+    ) -> None:
         challenge = {"WWW-Authenticate": "Bearer"}
         if credentials is None:
             raise HTTPException(
@@ -76,157 +39,50 @@ def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter
         if verifier is None:
             raise HTTPException(status_code=503, detail="Sign-in isn't configured.")
         try:
-            return await verifier.user_id(credentials.credentials)
+            await verifier.user_id(credentials.credentials)
         except InvalidToken:
             raise HTTPException(
                 status_code=401, detail="Sign in again to use AI search.", headers=challenge
             ) from None
-        except KeysUnavailable:
-            logger.exception("Could not fetch the Supabase signing keys")
-            raise HTTPException(
-                status_code=503, detail="Sign-in is temporarily unavailable."
-            ) from None
-
-    async def database() -> AsyncGenerator[AsyncConnection[dict[str, Any]]]:
-        async with AsyncExitStack() as stack:
-            try:
-                connection = await stack.enter_async_context(connect_database(settings))
-            except (RuntimeError, DatabaseError):
-                raise HTTPException(
-                    status_code=503, detail="The event catalog is temporarily unavailable."
-                ) from None
-            yield connection
-
-    Owner = Annotated[UUID, Depends(current_owner)]
-    Connection = Annotated[AsyncConnection[dict[str, Any]], Depends(database)]
-
-    async def start_turn(request: TurnRequest, owner: Owner, connection: Connection) -> StartedTurn:
-        store = ConversationStore(connection, owner)
-        if settings.missing("openai_api_key", "pinecone_api_key"):
+        if settings.missing("database_url", "openai_api_key", "pinecone_api_key"):
             raise HTTPException(status_code=503, detail="AI search isn't configured.")
-        if request.conversation_id is None:
-            conversation_id = await store.create_conversation(request.message[:80])
-        elif await store.conversation(request.conversation_id) is None:
-            raise HTTPException(status_code=404, detail="Conversation not found.")
-        else:
-            conversation_id = request.conversation_id
-        previous = await store.previous(conversation_id)
-        try:
-            turn_id = await store.start_turn(conversation_id, request.message)
-        except TurnInProgress:
-            raise HTTPException(
-                status_code=409, detail="Wait for the current answer to finish."
-            ) from None
-        return StartedTurn(owner, conversation_id, turn_id, request.message, previous)
 
-    async def write_answer(
-        started: StartedTurn, events: asyncio.Queue[ServerSentEvent | None]
-    ) -> None:
-        today = datetime.now(ATLANTA).date()
-        assert settings.openai_api_key and settings.pinecone_api_key
-        try:
-            async with connect_database(settings) as connection:
-                store = ConversationStore(connection, started.owner)
-                try:
-                    turn: Turn = {}
-                    async with (
-                        tasks.writing,
-                        AsyncOpenAI(api_key=settings.openai_api_key.get_secret_value()) as openai,
-                        AsyncPinecone(api_key=settings.pinecone_api_key.get_secret_value()) as pc,
-                        await pc.index(settings.pinecone_index) as index,
-                    ):
-                        repository = EventRepository(connection)
-                        services = Services(
-                            connection, repository, openai, index, settings.openai_model
-                        )
-                        steps = run_turn(
-                            build_graph(services), started.message, today, started.previous
-                        )
-                        async for node, turn in steps:
-                            if node == "parse" and not turn.get("clarification"):
-                                events.put_nowait(
-                                    ServerSentEvent(event="status", data={"stage": "searching"})
-                                )
-                            elif node == "retrieve":
-                                candidates = turn.get("evidence", [])[:MAX_CARDS]
-                                events.put_nowait(
-                                    ServerSentEvent(event="results", data={"events": candidates})
-                                )
-                                events.put_nowait(
-                                    ServerSentEvent(event="status", data={"stage": "writing"})
-                                )
-                            elif node == "validate" and "reply" not in turn and turn.get("broader"):
-                                broader = {"stage": "searching", "broader": turn["broader"]}
-                                events.put_nowait(ServerSentEvent(event="status", data=broader))
-                    result = turn_result(turn, started.previous)
-                    await store.finish_turn(started.turn_id, result)
-                except Exception as exc:
-                    logger.exception("Chat turn failed")
-                    await store.fail_turn(started.turn_id, type(exc).__name__)
-                    events.put_nowait(ServerSentEvent(event="error", data={"message": _FAILED}))
-                    return
-                answer = TurnAnswer(
-                    reply=result.reply,
-                    cards=result.cards,
-                    clarification=result.clarification,
-                    note=result.note,
-                )
-                events.put_nowait(ServerSentEvent(event="answer", data=answer))
-                events.put_nowait(ServerSentEvent(event="done", data={}))
-        except Exception:
-            logger.exception("Chat turn failed before it could be saved")
-            events.put_nowait(ServerSentEvent(event="error", data={"message": _FAILED}))
-        finally:
-            events.put_nowait(None)
-
-    @router.post("/turns", response_class=EventSourceResponse)
-    async def ask(
-        started: Annotated[StartedTurn, Depends(start_turn)],
-    ) -> AsyncIterable[ServerSentEvent]:
-        ids = {"conversation_id": started.conversation_id, "turn_id": started.turn_id}
-        yield ServerSentEvent(event="turn", data=ids)
+    @router.post("/turns", response_class=EventSourceResponse, dependencies=[Depends(signed_in)])
+    async def ask(request: TurnRequest) -> AsyncIterable[ServerSentEvent]:
         yield ServerSentEvent(event="status", data={"stage": "understanding"})
-        events: asyncio.Queue[ServerSentEvent | None] = asyncio.Queue()
-        tasks.spawn(write_answer(started, events))
-        while (event := await events.get()) is not None:
-            yield event
-
-    @router.get("/conversations")
-    async def list_conversations(owner: Owner, connection: Connection) -> list[ConversationSummary]:
-        rows = await ConversationStore(connection, owner).conversations()
-        return [ConversationSummary.model_validate(row) for row in rows]
-
-    @router.get("/conversations/{conversation_id}")
-    async def get_conversation(
-        conversation_id: UUID, owner: Owner, connection: Connection
-    ) -> ConversationDetail:
-        store = ConversationStore(connection, owner)
-        conversation = await store.conversation(conversation_id)
-        if conversation is None:
-            raise HTTPException(status_code=404, detail="Conversation not found.")
-        rows = await store.turns(conversation_id)
-        ids = list(dict.fromkeys(card for row in rows for card in row["cards"]))
-        repository = EventRepository(connection)
-        events = {event.id: event for event in await repository.get_by_ids(ids)}
-        turns = [
-            TurnView(
-                id=row["id"],
-                message=row["message"],
-                status=row["status"],
-                reply=row["reply"],
-                cards=[events[card] for card in row["cards"] if card in events],
-                clarification=row["clarification"],
-                note=row["note"],
-            )
-            for row in rows
-        ]
-        return ConversationDetail.model_validate({**conversation, "turns": turns})
-
-    @router.delete("/conversations/{conversation_id}", status_code=204)
-    async def delete_conversation(
-        conversation_id: UUID, owner: Owner, connection: Connection
-    ) -> None:
-        if not await ConversationStore(connection, owner).delete(conversation_id):
-            raise HTTPException(status_code=404, detail="Conversation not found.")
+        assert settings.openai_api_key and settings.pinecone_api_key
+        today = datetime.now(ATLANTA).date()
+        turn: Turn = {"message": request.message, "today": today, "previous": request.search}
+        try:
+            async with (
+                writing,
+                connect_database(settings) as connection,
+                AsyncOpenAI(api_key=settings.openai_api_key.get_secret_value()) as openai,
+                AsyncPinecone(api_key=settings.pinecone_api_key.get_secret_value()) as pc,
+                await pc.index(settings.pinecone_index) as index,
+            ):
+                graph = build_graph(connection, openai, index, settings.openai_model)
+                async for update in graph.astream(turn, stream_mode="updates"):
+                    for node, changes in update.items():
+                        turn.update(cast(Turn, changes))
+                        if node == "parse" and not turn.get("clarification"):
+                            yield ServerSentEvent(event="status", data={"stage": "searching"})
+                        elif node == "retrieve":
+                            candidates = turn.get("evidence", [])[:MAX_CARDS]
+                            yield ServerSentEvent(event="results", data={"events": candidates})
+                            yield ServerSentEvent(event="status", data={"stage": "writing"})
+        except Exception:
+            logger.exception("Chat turn failed")
+            yield ServerSentEvent(event="error", data={"message": _FAILED})
+            return
+        answer = TurnAnswer(
+            reply=turn.get("reply"),
+            cards=turn.get("cards", []),
+            clarification=turn.get("clarification"),
+            note=turn.get("note"),
+            search=turn.get("search", request.search),
+        )
+        yield ServerSentEvent(event="answer", data=answer)
+        yield ServerSentEvent(event="done", data={})
 
     return router

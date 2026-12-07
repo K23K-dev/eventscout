@@ -1,33 +1,19 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUp, LoaderCircle, PanelLeft, Plus, Trash2 } from 'lucide-react'
-import { createElement, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { toast } from 'sonner'
-import { cn } from '@/utils/cn'
+import { ArrowUp, LoaderCircle, Plus } from 'lucide-react'
 import {
-  askEvents,
-  deleteConversation,
-  fetchConversation,
-  fetchConversations,
-  type Answer as AnswerData,
-  type Event,
-  type Stage,
-} from '@/lib/api'
+  createElement,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
+import { askEvents, type Answer as AnswerData, type Event, type Stage } from '@/lib/api'
 import { signIn, useSession } from '@/lib/auth'
 import { Answer } from '@/components/Answer'
 import { EventCard } from '@/components/EventCard'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Button } from '@/components/ui/button'
 import { topics } from '@/utils/topics'
 
 const stages: Record<Stage, string> = {
@@ -41,82 +27,96 @@ const suggestions: [string, string][] = [
   ['Something fun to do with kids tomorrow', 'family and kids'],
   ['Volunteering outdoors this Saturday', 'volunteering'],
 ]
+const page = crypto.randomUUID()
 
-interface Pending {
+interface Exchange {
   id: string
+  page: string
   message: string
-  conversationId?: string
-  turnId?: string
   stage: Stage
-  broader?: string
   results: Event[]
   answer?: AnswerData
   error?: string
 }
 
+interface Chat {
+  search?: unknown
+  exchanges: Exchange[]
+}
+
+function readChat(stored: string | null): Chat {
+  try {
+    return JSON.parse(stored ?? '') as Chat
+  } catch {
+    return { exchanges: [] }
+  }
+}
+
+function saveChat(key: string, change: (chat: Chat) => Chat) {
+  sessionStorage.setItem(key, JSON.stringify(change(readChat(sessionStorage.getItem(key)))))
+  window.dispatchEvent(new CustomEvent('chat'))
+}
+
+function subscribe(listener: () => void) {
+  window.addEventListener('chat', listener)
+  return () => window.removeEventListener('chat', listener)
+}
+
+function answering(exchange?: Exchange) {
+  return !!exchange && !exchange.answer && !exchange.error && exchange.page === page
+}
+
 export function Ask() {
-  const { conversationId } = useParams()
-  const navigate = useNavigate()
-  const queryClient = useQueryClient()
   const session = useSession()
-  const account = session?.user.id
+  const key = `eventscout-chat-${session?.user.id}`
+  const stored = useSyncExternalStore(subscribe, () => sessionStorage.getItem(key))
+  const chat = useMemo(() => readChat(stored), [stored])
   const [draft, setDraft] = useState('')
-  const [pending, setPending] = useState<Pending | null>(null)
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const [deleting, setDeleting] = useState<{ id: string; title: string } | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
-  const streaming = !!pending && !pending.answer && !pending.error
-  const conversations = useQuery({
-    queryKey: ['conversations', account],
-    queryFn: ({ signal }) => fetchConversations(signal),
-    enabled: !!account,
-  })
-  const conversation = useQuery({
-    queryKey: ['conversation', account, conversationId],
-    queryFn: ({ signal }) => fetchConversation(conversationId!, signal),
-    enabled: !!account && !!conversationId,
-    refetchInterval: query =>
-      !streaming && query.state.data?.turns.some(turn => turn.status === 'running') ? 2000 : false,
-  })
-  const shown = pending && pending.conversationId === conversationId ? pending : null
-  const turns = (conversationId ? (conversation.data?.turns ?? []) : []).filter(
-    turn => turn.id !== shown?.turnId,
-  )
-  const empty = !turns.length && !shown
-  const backTo = conversationId ? `/ask/${conversationId}` : '/ask'
-  const pendingId = pending?.id
-  const pendingError = pending?.error
+  const last = chat.exchanges.at(-1)
+  const streaming = answering(last)
+  const empty = !chat.exchanges.length
+  const live = streaming ? last?.id : undefined
 
   useEffect(() => {
-    if (pendingId) endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
-  }, [pendingId, pendingError])
+    if (live) endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
+  }, [live])
 
   async function send(message: string) {
     const text = message.trim()
-    if (!text || streaming) return
+    if (!text || streaming || !session) return
     setDraft('')
-    const target = conversationId
-    const id = crypto.randomUUID()
-    setPending({ id, message: text, conversationId: target, stage: 'understanding', results: [] })
-    const update = (changes: Partial<Pending>) =>
-      setPending(current => (current?.id === id ? { ...current, ...changes } : current))
-    let saved = target
+    let exchange: Exchange = {
+      id: crypto.randomUUID(),
+      page,
+      message: text,
+      stage: 'understanding',
+      results: [],
+    }
+    saveChat(key, current => ({
+      ...current,
+      exchanges: [...current.exchanges.filter(item => item.answer), exchange],
+    }))
+    const show = (changes: Partial<Exchange>) => {
+      exchange = { ...exchange, ...changes }
+      saveChat(key, current => ({
+        ...current,
+        exchanges: current.exchanges.map(item => (item.id === exchange.id ? exchange : item)),
+      }))
+    }
     try {
-      await askEvents({ message: text, conversation_id: target }, event => {
+      await askEvents({ message: text, search: chat.search }, event => {
         switch (event.type) {
-          case 'turn':
-            saved = event.conversation_id
-            update({ turnId: event.turn_id, conversationId: event.conversation_id })
-            if (!target) navigate(`/ask/${event.conversation_id}`, { replace: true })
-            break
           case 'status':
-            update({ stage: event.stage, broader: event.broader })
+            show({ stage: event.stage })
             break
           case 'results':
-            update({ results: event.events })
+            show({ results: event.events })
             break
           case 'answer':
-            update({
+            saveChat(key, current => ({ ...current, search: event.search }))
+            show({
+              results: [],
               answer: {
                 reply: event.reply,
                 cards: event.cards,
@@ -126,33 +126,18 @@ export function Ask() {
             })
             break
           case 'error':
-            update({ error: event.message })
+            show({ error: event.message })
             break
         }
       })
+      if (!exchange.answer && !exchange.error) {
+        show({ error: 'The connection dropped before the answer finished.' })
+      }
     } catch (error) {
-      update({
+      show({
         error: error instanceof Error ? error.message : 'Something went wrong. Please try again.',
       })
-      return
     }
-    await queryClient.invalidateQueries({ queryKey: ['conversations'] })
-    if (saved) await queryClient.invalidateQueries({ queryKey: ['conversation', account, saved] })
-    setPending(current => (current?.id === id && !current.error ? null : current))
-  }
-
-  async function remove(id: string) {
-    try {
-      await deleteConversation(id)
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : 'That conversation could not be deleted.',
-      )
-      return
-    }
-    queryClient.removeQueries({ queryKey: ['conversation', account, id] })
-    await queryClient.invalidateQueries({ queryKey: ['conversations'] })
-    if (id === conversationId) navigate('/ask')
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -179,272 +164,131 @@ export function Ask() {
     )
   }
 
-  const history = (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <Button variant="outline" size="sm" asChild className="w-full justify-start">
-        <Link to="/ask" onClick={() => setHistoryOpen(false)}>
-          <Plus aria-hidden="true" /> New chat
-        </Link>
-      </Button>
-      <p className="mt-6 mb-1 px-2 text-xs font-medium text-muted-foreground">Recent</p>
-      {conversations.isLoadingError ? (
-        <p className="px-2 text-xs text-muted-foreground">{conversations.error.message}</p>
-      ) : (
-        conversations.data?.length === 0 && (
-          <p className="px-2 text-xs text-muted-foreground">Your conversations will appear here.</p>
-        )
-      )}
-      <ul id="past-chats" className="min-h-0 flex-1 space-y-px overflow-y-auto">
-        {conversations.data?.map(item => (
-          <li
-            key={item.id}
-            className={cn(
-              'group flex items-center rounded-md',
-              item.id === conversationId ? 'bg-accent' : 'hover:bg-accent/50',
-            )}
+  return (
+    <main
+      id="main"
+      tabIndex={-1}
+      className="mx-auto flex w-full max-w-3xl flex-1 flex-col focus:outline-none"
+    >
+      <title>Ask about events · EventScout</title>
+      {!empty && (
+        <div className="flex justify-end pt-4">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={streaming}
+            onClick={() => saveChat(key, () => ({ exchanges: [] }))}
           >
-            <Link
-              to={`/ask/${item.id}`}
-              onClick={() => setHistoryOpen(false)}
-              aria-current={item.id === conversationId ? 'page' : undefined}
-              className={cn(
-                'min-w-0 flex-1 truncate px-2 py-1.5 text-sm',
-                item.id === conversationId
-                  ? 'text-foreground'
-                  : 'text-muted-foreground group-hover:text-foreground',
+            <Plus aria-hidden="true" /> New chat
+          </Button>
+        </div>
+      )}
+
+      {empty && session ? (
+        <div className="flex flex-1 flex-col items-center justify-center py-12 text-center">
+          <div className="flex size-10 items-center justify-center rounded-lg border bg-card">
+            <img src="/favicon.svg?v=4" alt="" className="size-5" width="20" height="20" />
+          </div>
+          <h1 className="mt-5 text-2xl font-semibold tracking-tight sm:text-3xl">
+            What are you in the mood for?
+          </h1>
+          <p className="mt-2 max-w-md text-sm text-muted-foreground">
+            Ask in plain words. Answers come from real listings with a link to every event, and you
+            can follow up with things like “only free ones.”
+          </p>
+          <div className="mt-8 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
+            {suggestions.map(([text, topic]) => {
+              const { icon, color } = topics[topic]!
+              return (
+                <Button
+                  key={text}
+                  variant="outline"
+                  className="h-auto justify-start gap-2.5 px-3 py-2.5 text-left font-normal whitespace-normal text-muted-foreground hover:text-foreground"
+                  onClick={() => void send(text)}
+                >
+                  {createElement(icon, { style: { color }, 'aria-hidden': true })} {text}
+                </Button>
+              )
+            })}
+          </div>
+        </div>
+      ) : (
+        <h1 className="sr-only">Ask about events</h1>
+      )}
+
+      <ol className="space-y-8 pt-6 pb-4" aria-label="Conversation">
+        {chat.exchanges.map(exchange => (
+          <li key={exchange.id} className="space-y-4" aria-busy={answering(exchange)}>
+            <Message text={exchange.message} />
+            <Reply>
+              {exchange.answer ? (
+                <Answer id={exchange.id} answer={exchange.answer} backTo="/ask" />
+              ) : !answering(exchange) ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-red-300"
+                >
+                  {exchange.error ?? 'This answer didn’t finish.'}
+                  <button
+                    type="button"
+                    onClick={() => void send(exchange.message)}
+                    className="cursor-pointer font-medium text-red-200 underline underline-offset-4"
+                  >
+                    Try again
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <Status text={stages[exchange.stage]} />
+                  {exchange.results.length > 0 && (
+                    <div>
+                      <p className="mb-2 text-xs text-muted-foreground">Possible matches</p>
+                      <div className="grid grid-cols-1 gap-2 opacity-60">
+                        {exchange.results.map(event => (
+                          <EventCard key={event.id} event={event} backTo="/ask" />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
-            >
-              {item.title}
-            </Link>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="mr-1 text-muted-foreground opacity-100 hover:text-destructive focus-visible:opacity-100 lg:opacity-0 lg:group-hover:opacity-100"
-              onClick={() => setDeleting({ id: item.id, title: item.title })}
-              aria-label={`Delete “${item.title}”`}
-            >
-              <Trash2 aria-hidden="true" />
-            </Button>
+            </Reply>
           </li>
         ))}
-      </ul>
-    </div>
-  )
+      </ol>
 
-  return (
-    <main id="main" tabIndex={-1} className="flex flex-1 focus:outline-none">
-      <title>{`${conversation.data?.title ?? 'Ask about events'} · EventScout`}</title>
-      <aside
-        aria-label="Your conversations"
-        className="hidden w-60 shrink-0 border-r pr-4 lg:block"
-      >
-        <div className="sticky top-14 flex h-[calc(100svh-3.5rem)] flex-col py-5">{history}</div>
-      </aside>
-      <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-        <SheetContent side="left" className="w-72 gap-0 p-4">
-          <SheetHeader className="p-0 pb-4">
-            <SheetTitle>Chats</SheetTitle>
-          </SheetHeader>
-          {history}
-        </SheetContent>
-      </Sheet>
-      <AlertDialog
-        open={!!deleting}
-        onOpenChange={open => {
-          if (!open) setDeleting(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this chat?</AlertDialogTitle>
-            <AlertDialogDescription>
-              “{deleting?.title}” and its answers will be removed for good.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              className={buttonVariants({ variant: 'destructive' })}
-              onClick={() => {
-                if (deleting) void remove(deleting.id)
-              }}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <section aria-labelledby="ask-heading" className="flex min-w-0 flex-1 flex-col lg:pl-8">
-        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col">
-          <div className="flex items-center justify-between pt-4 lg:hidden">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setHistoryOpen(true)}
-              aria-haspopup="dialog"
-            >
-              <PanelLeft aria-hidden="true" /> Chats
-              {conversations.data?.length ? ` (${conversations.data.length})` : ''}
-            </Button>
-            {!empty && (
-              <Button variant="ghost" size="sm" asChild>
-                <Link to="/ask">
-                  <Plus aria-hidden="true" /> New chat
-                </Link>
-              </Button>
+      <div className="sticky bottom-0 z-20 -mx-2 mt-auto bg-linear-to-t from-background from-70% px-2 pt-6 pb-4">
+        <form
+          onSubmit={submit}
+          className="flex items-center gap-2 rounded-xl border bg-card p-1.5 pl-4 shadow-lg shadow-black/20 transition-[color,box-shadow] focus-within:border-ring/60 focus-within:ring-[3px] focus-within:ring-ring/20"
+        >
+          <label htmlFor="ask-input" className="sr-only">
+            Ask about events
+          </label>
+          <input
+            id="ask-input"
+            value={draft}
+            onChange={event => setDraft(event.target.value)}
+            maxLength={500}
+            autoComplete="off"
+            placeholder={empty ? 'Ask about events…' : 'Ask a follow-up…'}
+            className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          />
+          <Button
+            type="submit"
+            size="icon-sm"
+            disabled={streaming || !draft.trim()}
+            aria-label={streaming ? 'Answering' : 'Send'}
+          >
+            {streaming ? (
+              <LoaderCircle className="animate-spin" aria-hidden="true" />
+            ) : (
+              <ArrowUp aria-hidden="true" />
             )}
-          </div>
-
-          {empty && !conversationId ? (
-            <div className="flex flex-1 flex-col items-center justify-center py-12 text-center">
-              <div className="flex size-10 items-center justify-center rounded-lg border bg-card">
-                <img src="/favicon.svg?v=4" alt="" className="size-5" width="20" height="20" />
-              </div>
-              <h1
-                id="ask-heading"
-                className="mt-5 text-2xl font-semibold tracking-tight sm:text-3xl"
-              >
-                What are you in the mood for?
-              </h1>
-              <p className="mt-2 max-w-md text-sm text-muted-foreground">
-                Ask in plain words. Answers come from real listings with a link to every event, and
-                you can follow up with things like “only free ones.”
-              </p>
-              <div className="mt-8 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
-                {suggestions.map(([text, key]) => {
-                  const { icon, color } = topics[key]!
-                  return (
-                    <Button
-                      key={text}
-                      variant="outline"
-                      className="h-auto justify-start gap-2.5 px-3 py-2.5 text-left font-normal whitespace-normal text-muted-foreground hover:text-foreground"
-                      onClick={() => void send(text)}
-                    >
-                      {createElement(icon, { style: { color }, 'aria-hidden': true })} {text}
-                    </Button>
-                  )
-                })}
-              </div>
-            </div>
-          ) : (
-            <h1 id="ask-heading" className="sr-only">
-              Ask about events
-            </h1>
-          )}
-
-          {conversationId && conversation.isPending && !shown && (
-            <p role="status" className="flex items-center gap-2 pt-8 text-sm text-muted-foreground">
-              <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> Loading
-              conversation…
-            </p>
-          )}
-          {conversationId && conversation.isLoadingError && (
-            <p
-              role="alert"
-              className="mt-8 rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground"
-            >
-              {conversation.error.message}
-            </p>
-          )}
-
-          <ol className="space-y-8 pt-6 pb-4" aria-label="Conversation">
-            {turns.map(turn => (
-              <li key={turn.id} className="space-y-4">
-                <Message text={turn.message} />
-                <Reply>
-                  {turn.status === 'running' ? (
-                    <Status text="Still writing this answer…" />
-                  ) : turn.status === 'failed' ? (
-                    <p className="text-sm text-muted-foreground">
-                      This answer didn’t finish. Ask again to retry.
-                    </p>
-                  ) : (
-                    <Answer id={turn.id} answer={turn} backTo={backTo} />
-                  )}
-                </Reply>
-              </li>
-            ))}
-            {shown && (
-              <li className="space-y-4" aria-busy={streaming}>
-                <Message text={shown.message} />
-                <Reply>
-                  {shown.answer ? (
-                    <Answer id={shown.turnId ?? shown.id} answer={shown.answer} backTo={backTo} />
-                  ) : shown.error ? (
-                    <div
-                      role="alert"
-                      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-red-300"
-                    >
-                      {shown.error}
-                      <button
-                        type="button"
-                        onClick={() => void send(shown.message)}
-                        className="cursor-pointer font-medium text-red-200 underline underline-offset-4"
-                      >
-                        Try again
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <Status
-                        text={
-                          shown.broader
-                            ? `Searching more broadly for “${shown.broader}”…`
-                            : stages[shown.stage]
-                        }
-                      />
-                      {shown.results.length > 0 && (
-                        <div>
-                          <p className="mb-2 text-xs text-muted-foreground">Possible matches</p>
-                          <div className="grid grid-cols-1 gap-2 opacity-60">
-                            {shown.results.map(event => (
-                              <EventCard key={event.id} event={event} backTo={backTo} />
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </Reply>
-              </li>
-            )}
-          </ol>
-
-          <div className="sticky bottom-0 z-20 -mx-2 mt-auto bg-linear-to-t from-background from-70% px-2 pt-6 pb-4">
-            <form
-              onSubmit={submit}
-              className="flex items-center gap-2 rounded-xl border bg-card p-1.5 pl-4 shadow-lg shadow-black/20 transition-[color,box-shadow] focus-within:border-ring/60 focus-within:ring-[3px] focus-within:ring-ring/20"
-            >
-              <label htmlFor="ask-input" className="sr-only">
-                Ask about events
-              </label>
-              <input
-                id="ask-input"
-                value={draft}
-                onChange={event => setDraft(event.target.value)}
-                maxLength={500}
-                autoComplete="off"
-                placeholder={empty ? 'Ask about events…' : 'Ask a follow-up…'}
-                className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-              />
-              <Button
-                type="submit"
-                size="icon-sm"
-                disabled={streaming || !draft.trim()}
-                aria-label={streaming ? 'Answering' : 'Send'}
-              >
-                {streaming ? (
-                  <LoaderCircle className="animate-spin" aria-hidden="true" />
-                ) : (
-                  <ArrowUp aria-hidden="true" />
-                )}
-              </Button>
-            </form>
-          </div>
-          <div ref={endRef} />
-        </div>
-      </section>
+          </Button>
+        </form>
+      </div>
+      <div ref={endRef} />
     </main>
   )
 }

@@ -10,10 +10,11 @@ from app.models import ATLANTA, EventContent
 _PUBLIC_COLUMNS = sql.SQL(", ").join(
     sql.Identifier("e", name) for name in ("id", *EventContent.model_fields)
 )
-_SOURCE_DETAILS = sql.SQL("""
+_FROM = sql.SQL("""
+    eventscout.event_occurrences e
     JOIN LATERAL (
         SELECT jsonb_agg(jsonb_build_object(
-                   'slug', s.slug, 'publisher', s.publisher, 'name', s.name, 'url', s.url
+                   'slug', s.slug, 'publisher', s.publisher, 'url', s.url
                ) ORDER BY s.slug) AS sources
         FROM eventscout.sources s
         WHERE s.id IN (SELECT source_id FROM eventscout.source_records WHERE event_id = e.id)
@@ -29,6 +30,7 @@ _DETAIL_COLUMNS = sql.SQL("""
      WHERE r.event_id = e.id AND r.raw_payload->>'image_url' IS NOT NULL
      ORDER BY r.observed_at DESC LIMIT 1) AS image_url
 """)
+_NOTHING = sql.SQL("")
 _START_TIME = sql.SQL("""
     CASE WHEN e.all_day THEN e.start_date::timestamp AT TIME ZONE e.timezone
          ELSE e.starts_at END
@@ -42,9 +44,7 @@ class EventRepository:
     async def search(self, filters: EventFilters) -> EventPage:
         where, parameters = self._search_conditions(filters)
         cursor = await self._connection.execute(
-            sql.SQL("SELECT count(*) AS total FROM eventscout.event_occurrences e WHERE {}").format(
-                where
-            ),
+            sql.SQL("SELECT count(*) AS total FROM {} WHERE {}").format(_FROM, where),
             parameters,
         )
         count = await cursor.fetchone()
@@ -59,26 +59,16 @@ class EventRepository:
                     "websearch_to_tsquery('pg_catalog.english', %(q)s), 32) DESC, "
                 )
                 if filters.q
-                else sql.SQL("")
+                else _NOTHING
             )
-            cursor = await self._connection.execute(
-                sql.SQL("""
-                    SELECT {}, {}
-                    FROM eventscout.event_occurrences e {}
-                    WHERE {} ORDER BY {} ({} < %(window_start)s) ASC, {} ASC, e.id ASC
-                    LIMIT %(limit)s OFFSET %(offset)s
-                """).format(
-                    _PUBLIC_COLUMNS,
-                    _DETAIL_COLUMNS,
-                    _SOURCE_DETAILS,
-                    where,
-                    rank,
-                    _START_TIME,
-                    _START_TIME,
-                ),
+            items = await self._select(
+                where,
                 {**parameters, "limit": filters.page_size, "offset": offset},
+                sql.SQL(
+                    "ORDER BY {} ({} < %(window_start)s) ASC, {} ASC, e.id ASC "
+                    "LIMIT %(limit)s OFFSET %(offset)s"
+                ).format(rank, _START_TIME, _START_TIME),
             )
-            items = [EventResponse.model_validate(row) for row in await cursor.fetchall()]
         return EventPage(
             items=items,
             total=total,
@@ -88,42 +78,30 @@ class EventRepository:
         )
 
     async def get(self, event_id: UUID) -> EventResponse | None:
-        cursor = await self._connection.execute(
-            sql.SQL("""
-                SELECT {}, {}
-                FROM eventscout.event_occurrences e {} WHERE e.id = (
-                    SELECT COALESCE(merged_into, id) FROM eventscout.event_occurrences
-                    WHERE id = %(id)s
-                )
-            """).format(_PUBLIC_COLUMNS, _DETAIL_COLUMNS, _SOURCE_DETAILS),
+        events = await self._select(
+            sql.SQL(
+                "e.id = (SELECT COALESCE(merged_into, id) FROM eventscout.event_occurrences "
+                "WHERE id = %(id)s)"
+            ),
             {"id": event_id},
         )
-        row = await cursor.fetchone()
-        return EventResponse.model_validate(row) if row is not None else None
-
-    async def get_by_ids(self, event_ids: list[UUID]) -> list[EventResponse]:
-        if not event_ids:
-            return []
-        cursor = await self._connection.execute(
-            sql.SQL("""
-                SELECT {}, {}
-                FROM eventscout.event_occurrences e {} WHERE e.id = ANY(%(ids)s)
-                ORDER BY array_position(%(ids)s::uuid[], e.id)
-            """).format(_PUBLIC_COLUMNS, _DETAIL_COLUMNS, _SOURCE_DETAILS),
-            {"ids": event_ids},
-        )
-        return [EventResponse.model_validate(row) for row in await cursor.fetchall()]
+        return events[0] if events else None
 
     async def get_many(self, event_ids: list[UUID], filters: EventFilters) -> list[EventResponse]:
         if not event_ids:
             return []
         where, parameters = self._search_conditions(filters.model_copy(update={"q": None}))
+        ids = sql.SQL("e.id = ANY(%(ids)s) AND {}").format(where)
+        return await self._select(ids, {**parameters, "ids": event_ids})
+
+    async def _select(
+        self, where: sql.Composable, parameters: dict[str, Any], tail: sql.Composable = _NOTHING
+    ) -> list[EventResponse]:
         cursor = await self._connection.execute(
-            sql.SQL("""
-                SELECT {}, {}
-                FROM eventscout.event_occurrences e {} WHERE e.id = ANY(%(ids)s) AND {}
-            """).format(_PUBLIC_COLUMNS, _DETAIL_COLUMNS, _SOURCE_DETAILS, where),
-            {**parameters, "ids": event_ids},
+            sql.SQL("SELECT {}, {} FROM {} WHERE {} {}").format(
+                _PUBLIC_COLUMNS, _DETAIL_COLUMNS, _FROM, where, tail
+            ),
+            parameters,
         )
         return [EventResponse.model_validate(row) for row in await cursor.fetchall()]
 
@@ -158,11 +136,5 @@ class EventRepository:
                 )
         if filters.topic:
             parameters["topic"] = filters.topic
-            clauses.append(
-                sql.SQL("""
-                    (SELECT topics FROM eventscout.event_enrichments
-                     WHERE content_hash = e.content_hash ORDER BY prompt_version DESC LIMIT 1)
-                    @> ARRAY[%(topic)s]::text[]
-                """)
-            )
+            clauses.append(sql.SQL("enrichment.topics @> ARRAY[%(topic)s]::text[]"))
         return sql.SQL(" AND ").join(clauses), parameters

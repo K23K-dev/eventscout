@@ -8,10 +8,6 @@ class InvalidToken(Exception):
     pass
 
 
-class KeysUnavailable(Exception):
-    pass
-
-
 class TokenVerifier:
     def __init__(self, supabase_url: str) -> None:
         self._issuer = f"{supabase_url.rstrip('/')}/auth/v1"
@@ -22,11 +18,6 @@ class TokenVerifier:
     async def user_id(self, token: str) -> UUID:
         try:
             key = await asyncio.to_thread(self._keys.get_signing_key_from_jwt, token)
-        except (jwt.PyJWKClientConnectionError, ValueError) as exc:
-            raise KeysUnavailable from exc
-        except jwt.PyJWTError as exc:
-            raise InvalidToken from exc
-        try:
             claims = jwt.decode(
                 token,
                 key,
@@ -36,8 +27,6 @@ class TokenVerifier:
                 leeway=30,
                 options={"require": ["exp", "iat", "sub"]},
             )
-            if claims.get("is_anonymous"):
-                raise InvalidToken("Anonymous sessions can't use AI search.")
             return UUID(claims["sub"])
         except (jwt.PyJWTError, ValueError) as exc:
             raise InvalidToken from exc

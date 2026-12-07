@@ -1,10 +1,11 @@
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from psycopg import AsyncConnection, sql
-from psycopg.types.json import Jsonb
 
-from app.models import EventContent, EventObservation, SourceInput
+from app.ingestion.records import ParsedEvent
+from app.models import EventContent, SourceInput
 
 _CONTENT_COLUMNS = tuple(EventContent.model_fields)
 _COLUMN_NAMES = sql.SQL(", ").join(sql.Identifier(name) for name in _CONTENT_COLUMNS)
@@ -21,74 +22,49 @@ class EventStore:
     async def upsert_source(self, source: SourceInput) -> UUID:
         cursor = await self._connection.execute(
             """
-            INSERT INTO eventscout.sources (slug, publisher, name, url)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO eventscout.sources (slug, publisher, url) VALUES (%s, %s, %s)
             ON CONFLICT (slug) DO UPDATE SET
-                publisher = EXCLUDED.publisher, name = EXCLUDED.name,
-                url = EXCLUDED.url, updated_at = clock_timestamp()
+                publisher = EXCLUDED.publisher, url = EXCLUDED.url, updated_at = clock_timestamp()
             RETURNING id
             """,
-            (source.slug, source.publisher, source.name, str(source.url)),
+            (source.slug, source.publisher, source.url),
         )
         row = await cursor.fetchone()
         assert row is not None
         return UUID(str(row["id"]))
 
     async def upsert_group(
-        self,
-        observations: list[EventObservation],
-        *,
-        canonical_event_id: UUID | None = None,
-        merge_ids: tuple[UUID, ...] = (),
-        update_content: bool = True,
+        self, members: list[tuple[UUID, ParsedEvent]], observed_at: datetime
     ) -> None:
-        identities = [(member.source_id, member.external_id) for member in observations]
-        content_hash = observations[0].content.content_hash()
-        values = _content_values(observations[0].content)
+        content_hash = members[0][1].content.content_hash()
+        values = _content_values(members[0][1].content)
         async with self._connection.transaction():
-            records: list[dict[str, Any] | None] = []
-            for identity in identities:
-                cursor = await self._connection.execute(
-                    """
-                    SELECT id, event_id FROM eventscout.source_records
-                    WHERE source_id = %s AND external_id = %s
-                    """,
-                    identity,
-                )
-                records.append(await cursor.fetchone())
-            known_ids = {record["event_id"] for record in records if record is not None}
-            if canonical_event_id is None and len(known_ids) == 1:
-                canonical_event_id = next(iter(known_ids))
-            targets = set(merge_ids)
-            if targets and (canonical_event_id is None or canonical_event_id in targets):
-                raise ValueError("a merge needs a separate canonical event")
-            if canonical_event_id is not None:
-                targets.add(canonical_event_id)
-            if known_ids - targets:
-                raise ValueError("source record is already linked to another canonical event")
             cursor = await self._connection.execute(
                 """
-                SELECT id, content_hash, merged_into FROM eventscout.event_occurrences
-                WHERE id = ANY(%s) OR merged_into = ANY(%s)
+                SELECT r.event_id, e.content_hash
+                FROM unnest(%s::uuid[], %s::text[])
+                    WITH ORDINALITY AS m(source_id, external_id, ordinal)
+                JOIN eventscout.source_records r USING (source_id, external_id)
+                JOIN eventscout.event_occurrences e ON e.id = r.event_id
+                ORDER BY m.ordinal
                 """,
-                (list(targets), list(merge_ids)),
+                (
+                    [source_id for source_id, _ in members],
+                    [item.external_id for _, item in members],
+                ),
             )
-            existing = {row["id"]: row for row in await cursor.fetchall()}
-            if (
-                canonical_event_id is not None
-                and existing[canonical_event_id]["merged_into"] is not None
-            ):
-                raise ValueError("canonical event was already merged; reconcile again")
-            if any(
-                existing[event_id]["merged_into"] not in {None, canonical_event_id}
-                for event_id in merge_ids
-            ):
-                raise ValueError("duplicate event was already merged elsewhere; reconcile again")
-            merge_ids = tuple(
-                event_id for event_id in merge_ids if existing[event_id]["merged_into"] is None
-            )
-
-            if canonical_event_id is None:
+            stored = await cursor.fetchall()
+            if stored:
+                event_id = stored[0]["event_id"]
+                if stored[0]["content_hash"] != content_hash:
+                    await self._connection.execute(
+                        sql.SQL(
+                            "UPDATE eventscout.event_occurrences SET {}, content_hash = %s "
+                            "WHERE id = %s"
+                        ).format(_CONTENT_ASSIGNMENTS),
+                        (*values, content_hash, event_id),
+                    )
+            else:
                 cursor = await self._connection.execute(
                     sql.SQL(
                         "INSERT INTO eventscout.event_occurrences ({}, content_hash) "
@@ -98,62 +74,34 @@ class EventStore:
                 )
                 event = await cursor.fetchone()
                 assert event is not None
-            else:
-                event = existing[canonical_event_id]
-                if update_content and event["content_hash"] != content_hash:
-                    await self._connection.execute(
-                        sql.SQL(
-                            "UPDATE eventscout.event_occurrences SET {}, content_hash = %s "
-                            "WHERE id = %s"
-                        ).format(_CONTENT_ASSIGNMENTS),
-                        (*values, content_hash, event["id"]),
-                    )
-
-            if merge_ids:
+                event_id = event["id"]
+            if merge_ids := sorted({row["event_id"] for row in stored} - {event_id}, key=str):
                 await self._connection.execute(
-                    """
-                    UPDATE eventscout.source_records SET event_id = %s
-                    WHERE event_id = ANY(%s)
-                    """,
-                    (event["id"], list(merge_ids)),
+                    "UPDATE eventscout.source_records SET event_id = %s WHERE event_id = ANY(%s)",
+                    (event_id, merge_ids),
                 )
                 await self._connection.execute(
                     """
                     UPDATE eventscout.event_occurrences SET merged_into = %s
                     WHERE id = ANY(%s) OR merged_into = ANY(%s)
                     """,
-                    (event["id"], list(merge_ids), list(merge_ids)),
+                    (event_id, merge_ids, merge_ids),
                 )
-            for observation, identity, record in zip(
-                observations, identities, records, strict=True
-            ):
-                metadata = (
-                    observation.observed_at,
-                    observation.source_updated_at,
-                    Jsonb(observation.raw_payload),
-                    Jsonb(observation.content.model_dump(mode="json")),
+            async with self._connection.cursor() as records:
+                await records.executemany(
+                    """
+                    INSERT INTO eventscout.source_records
+                        (event_id, source_id, external_id, observed_at, raw_payload)
+                    VALUES (%s, %s, %s, %s, jsonb_build_object('image_url', %s::text))
+                    ON CONFLICT (source_id, external_id) DO UPDATE SET
+                        event_id = EXCLUDED.event_id, observed_at = EXCLUDED.observed_at,
+                        raw_payload = EXCLUDED.raw_payload, updated_at = clock_timestamp()
+                    """,
+                    [
+                        (event_id, source_id, item.external_id, observed_at, item.image_url)
+                        for source_id, item in members
+                    ],
                 )
-                if record is None:
-                    await self._connection.execute(
-                        """
-                        INSERT INTO eventscout.source_records
-                            (event_id, source_id, external_id, observed_at,
-                             source_updated_at, raw_payload, content)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (event["id"], *identity, *metadata),
-                    )
-                else:
-                    await self._connection.execute(
-                        """
-                        UPDATE eventscout.source_records
-                        SET observed_at = %s, source_updated_at = COALESCE(%s, source_updated_at),
-                            raw_payload = %s, content = %s,
-                            updated_at = clock_timestamp()
-                        WHERE id = %s
-                        """,
-                        (*metadata, record["id"]),
-                    )
 
 
 def _content_values(content: EventContent) -> tuple[Any, ...]:

@@ -61,13 +61,9 @@ class EventFilters(BaseModel):
         return self
 
 
-class EventSource(SourceInput):
-    pass
-
-
 class EventResponse(EventContent):
     id: UUID
-    sources: list[EventSource]
+    sources: list[SourceInput]
     summary: str | None = Field(default=None, description="One-line summary written by enrichment.")
     topics: list[str] = Field(default_factory=list, description="1-3 enrichment Topic values.")
     image_url: str | None = Field(default=None, description="A picture the calendar published.")

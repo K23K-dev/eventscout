@@ -21,17 +21,18 @@ src/
    └─ topics.ts   the enrichment topics' labels, icons and colors
 ```
 
-| Route                   | Page                                                                                                                                        |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/`                     | `Discover`: search, date range, Free / Georgia Tech toggles, topic, and a paged grid of cards (soonest first, or best match when searching) |
-| `/events/:eventId`      | `EventDetail`: picture, summary, facts, the organizer's link, Add to Google Calendar                                                        |
-| `/ask/:conversationId?` | `Ask`: the chat, with history in a sidebar (a sheet on phones)                                                                              |
+| Route              | Page                                                                                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`                | `Discover`: search, date range, Free / Georgia Tech toggles, topic, and a paged grid of cards (soonest first, or best match when searching) |
+| `/events/:eventId` | `EventDetail`: picture, summary, facts, the organizer's link, Add to Google Calendar                                                        |
+| `/ask`             | `Ask`: the chat                                                                                                                             |
 
 ## Design decisions
 
 - **The URL is Discover's state.** Every filter lives in the query string, so links can be shared, the back button works, and TanStack Query caches each filter combination. Only known keys are forwarded to the API, which rejects anything else.
-- **Server state lives in TanStack Query.** Queries are keyed by their inputs, with a 60-second stale time and no automatic retries; error states offer a "Try again" button. Chat history is cached per signed-in account, so switching accounts never shows the previous user's chats.
-- **Streaming without `EventSource`.** The chat endpoint needs a POST body and an `Authorization` header, which `EventSource` can't send, so `askEvents` in `lib/api.ts` reads Server-Sent Events from a `fetch` response stream. The page shows a status line (understanding → searching → writing), then the candidate cards, then the answer, whose numbered citations link to their cards. Answers are saved server-side: after a refresh mid-answer the page polls until the saved turn is done, and if the connection drops, "Try again" sends the message again.
+- **Server state lives in TanStack Query.** Queries are keyed by their inputs, with a 60-second stale time and no automatic retries; error states offer a "Try again" button.
+- **Streaming without `EventSource`.** The chat endpoint needs a POST body and an `Authorization` header, which `EventSource` can't send, so `askEvents` in `lib/api.ts` reads Server-Sent Events from a `fetch` response stream. The page shows a status line (understanding → searching → writing), then the candidate cards, then the answer, whose numbered citations link to their cards. If the connection drops, or the page reloads mid-answer, "Try again" sends the message again.
+- **The open chat lives in the tab.** `Ask` keeps one chat in `sessionStorage` under the signed-in account, so it survives visits to event pages and refreshes, and switching accounts never shows another user's chat. It also keeps the search the last answer returned and sends it with the next message, which is how follow-ups work. "New chat" clears it. An answer still streaming when you open an event keeps saving there, so it's waiting when you come back.
 - **Lean sign-in.** `lib/auth.ts` uses `@supabase/auth-js` alone, because the full supabase-js client pushed the bundle past 500 kB. Sign-in uses the PKCE flow: the returning one-time code is removed from the address before the router sees it, then exchanged for a session, which reaches React through `useSyncExternalStore`. Browsing never needs an account, and only the chat sends a token.
 - **Times are Atlanta times.** The catalog is local to Atlanta, so every date and time is formatted in America/New_York with `Intl`, whatever the visitor's timezone. Date-only values (all-day events, URL dates) are calendar days, never instants.
 - **Cards with or without pictures.** Events whose calendar publishes a picture show it. The rest get a cover tinted with their topic's color and icon, so the grid stays even.

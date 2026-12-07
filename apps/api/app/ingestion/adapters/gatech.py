@@ -191,8 +191,6 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
     audience = _labels(soup, "/event/invited-audience/")
     venue = _leading_text(sections.get("Location", "")) or None
     price_status, price_details = _price(_leading_text(sections.get("Fee", "")), tags, description)
-    updated_values = _time_values(sections.get("Source updated", ""))
-    source_updated_at = _aware_time(updated_values[0]) if updated_values else None
     content = EventContent(
         title=title,
         description=description,
@@ -208,7 +206,7 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
         source_url=source_url,
         registration_url=_registration_url(soup, str(source_url)),
     )
-    return ParsedEvent(external_id, content, source_updated_at)
+    return ParsedEvent(external_id, content)
 
 
 def parse_feed(xml: bytes) -> SourceCollection:

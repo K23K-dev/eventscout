@@ -6,7 +6,6 @@ const apiBaseUrl = (configuredBaseUrl || 'http://127.0.0.1:8000').replace(/\/+$/
 export interface EventSource {
   slug: string
   publisher: string
-  name: string
   url: string
 }
 
@@ -57,36 +56,32 @@ const catalogErrors: Record<number, string> = {
   422: 'Check your search filters and choose a date range of 1–90 days.',
 }
 
-async function request<T>(
-  path: string,
-  init: RequestInit & { errors?: Record<number, string> } = {},
-): Promise<T> {
-  const { errors = catalogErrors, signal, ...options } = init
+async function request<T>(path: string, signal: AbortSignal): Promise<T> {
   try {
     const timeout = AbortSignal.timeout(12_000)
     const response = await fetch(`${apiBaseUrl}${path}`, {
-      ...options,
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      signal: AbortSignal.any([signal, timeout]),
     })
     if (!response.ok) {
       throw new ApiError(
         response.status,
-        errors[response.status] ?? 'EventScout is temporarily unavailable. Please try again.',
+        catalogErrors[response.status] ??
+          'EventScout is temporarily unavailable. Please try again.',
       )
     }
-    return (response.status === 204 ? undefined : await response.json()) as T
+    return (await response.json()) as T
   } catch (error) {
-    if (signal?.aborted || error instanceof ApiError) throw error
+    if (signal.aborted || error instanceof ApiError) throw error
     throw new ApiError(0, 'Cannot reach EventScout. Please try again.')
   }
 }
 
 export function fetchEvents(params: URLSearchParams, signal: AbortSignal): Promise<EventPage> {
-  return request<EventPage>(`/api/events?${params}`, { signal })
+  return request<EventPage>(`/api/events?${params}`, signal)
 }
 
 export function fetchEvent(id: string, signal: AbortSignal): Promise<Event> {
-  return request<Event>(`/api/events/${encodeURIComponent(id)}`, { signal })
+  return request<Event>(`/api/events/${encodeURIComponent(id)}`, signal)
 }
 
 export interface Answer {
@@ -96,67 +91,33 @@ export interface Answer {
   note: string | null
 }
 
-export interface ConversationSummary {
-  id: string
-  title: string
-}
-
-export interface StoredTurn extends Answer {
-  id: string
-  message: string
-  status: 'running' | 'done' | 'failed'
-}
-
-export interface Conversation extends ConversationSummary {
-  turns: StoredTurn[]
-}
-
 export type Stage = 'understanding' | 'searching' | 'writing'
 
 export type TurnEvent =
-  | { type: 'turn'; conversation_id: string; turn_id: string }
-  | { type: 'status'; stage: Stage; broader?: string }
+  | { type: 'status'; stage: Stage }
   | { type: 'results'; events: Event[] }
-  | ({ type: 'answer' } & Answer)
+  | ({ type: 'answer'; search: unknown } & Answer)
   | { type: 'done' }
   | { type: 'error'; message: string }
 
 const chatErrors: Record<number, string> = {
   401: 'Sign in to use AI search.',
-  404: 'This conversation no longer exists.',
-  409: 'Still answering your last message. Try again in a moment.',
   422: 'Messages can be up to 500 characters.',
 }
 
-async function signedIn(): Promise<Record<string, string>> {
-  const token = await accessToken()
-  return token ? { Authorization: `Bearer ${token}` } : {}
-}
-
-export async function fetchConversations(signal: AbortSignal): Promise<ConversationSummary[]> {
-  return request('/api/conversations', { signal, errors: chatErrors, headers: await signedIn() })
-}
-
-export async function fetchConversation(id: string, signal: AbortSignal): Promise<Conversation> {
-  const path = `/api/conversations/${encodeURIComponent(id)}`
-  return request(path, { signal, errors: chatErrors, headers: await signedIn() })
-}
-
-export async function deleteConversation(id: string): Promise<void> {
-  const path = `/api/conversations/${encodeURIComponent(id)}`
-  return request(path, { method: 'DELETE', errors: chatErrors, headers: await signedIn() })
-}
-
 export async function askEvents(
-  body: { message: string; conversation_id?: string },
+  body: { message: string; search?: unknown },
   onEvent: (event: TurnEvent) => void,
 ): Promise<void> {
-  const auth = await signedIn()
+  const token = await accessToken()
   let response: Response
   try {
     response = await fetch(`${apiBaseUrl}/api/turns`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...auth },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(90_000),
     })

@@ -1,6 +1,6 @@
 import { Compass, LogOut, MessageCircle } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
-import { Link, NavLink, useLocation, useNavigationType } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
 import { cn } from '@/utils/cn'
 import { signIn, signOut, useSession } from '@/lib/auth'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -12,12 +12,10 @@ const sections = [
 
 export function PageShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
-  const navigationType = useNavigationType()
   useEffect(() => {
-    if (navigationType === 'REPLACE') return
     window.scrollTo(0, 0)
     document.getElementById('main')?.focus({ preventScroll: true })
-  }, [pathname, navigationType])
+  }, [pathname])
 
   return (
     <div className="flex min-h-svh flex-col">

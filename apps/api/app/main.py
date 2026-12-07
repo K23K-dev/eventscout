@@ -1,28 +1,18 @@
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.assistant.router import AnswerTasks, create_assistant_router
+from app.assistant.router import create_assistant_router
 from app.events.router import create_events_router
 from app.settings import Settings
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     config = settings if settings is not None else Settings()
-    tasks = AnswerTasks()
-
-    @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        yield
-        tasks.cancel()
-
-    application = FastAPI(title="EventScout", version="0.1.0", lifespan=lifespan)
+    application = FastAPI(title="EventScout", version="0.1.0")
     application.add_middleware(
         CORSMiddleware,
         allow_origins=config.cors_origins,
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
@@ -31,7 +21,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     application.include_router(create_events_router(config))
-    application.include_router(create_assistant_router(config, tasks))
+    application.include_router(create_assistant_router(config))
     return application
 
 

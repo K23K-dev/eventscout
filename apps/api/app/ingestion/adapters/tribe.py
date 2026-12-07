@@ -86,10 +86,6 @@ def _parse(event: dict[str, Any], base_url: str) -> ParsedEvent:
         if isinstance(item, dict) and (label := text(item.get("name")))
     ]
     audience = ["Members only"] if MEMBERS_ONLY.search(title) else []
-    modified = event.get("modified_utc")
-    revision = (
-        _utc(modified) if isinstance(modified, str) and not modified.startswith("0000-") else None
-    )
     content = EventContent(
         title=title,
         description=description,
@@ -110,7 +106,7 @@ def _parse(event: dict[str, Any], base_url: str) -> ParsedEvent:
     image = event.get("image")
     sizes = image.get("sizes", {}) if isinstance(image, dict) else {}
     picture = image_url(sizes.get("medium_large") or image)
-    return ParsedEvent(str(identity), content, revision, image_url=picture)
+    return ParsedEvent(str(identity), content, image_url=picture)
 
 
 async def collect(

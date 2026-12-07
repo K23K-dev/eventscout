@@ -8,7 +8,7 @@ In development. Browsing, keyword search, AI chat search, and Google sign-in are
 
 ## Design docs
 
-- [API overview](apps/api/app/README.md), with one doc per package: [ingestion](apps/api/app/ingestion/README.md), [events](apps/api/app/events/README.md), [assistant](apps/api/app/assistant/README.md)
+- [API](apps/api/app/README.md): [ingestion](apps/api/app/README.md#ingestion), [search index](apps/api/app/README.md#search-index), [catalog API](apps/api/app/README.md#catalog-api), [AI chat](apps/api/app/README.md#ai-chat)
 - [Web app](apps/web/src/README.md)
 
 ## Development
@@ -31,5 +31,4 @@ Run `pnpm dev:api` and `pnpm dev:web` in separate terminals. Web: <http://localh
 | Command | Purpose |
 | --- | --- |
 | `pnpm ingest` | Import events into Supabase, then summarize and tag new or changed ones (cached by content) and embed them into Pinecone |
-| `pnpm ingest --reindex` | The same, but re-embed every event, after a change to how events are embedded |
 | `pnpm check` | Run lint, formatting, type checks, and the web build |

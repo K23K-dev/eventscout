@@ -1,10 +1,7 @@
-import json
 import logging
 import re
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, TypedDict, cast
+from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -13,7 +10,7 @@ from pinecone import AsyncIndex
 from psycopg import AsyncConnection
 from pydantic import BaseModel, Field
 
-from app.assistant.intent import SearchIntent, SearchState, apply_intent, parse_intent
+from app.assistant.intent import SearchIntent, SearchState, parse_intent, structured
 from app.assistant.retrieval import search_events
 from app.events.models import EventResponse
 from app.events.repository import EventRepository
@@ -23,7 +20,6 @@ logger = logging.getLogger(__name__)
 
 CANDIDATES = 8
 MAX_CARDS = 5
-MAX_ALTERNATIVES = 2
 INSTRUCTIONS = """\
 You recommend events around Georgia Tech and Atlanta, choosing only from numbered candidates.
 Today is {today} in America/New_York.
@@ -37,21 +33,14 @@ Reply in 2-4 friendly sentences that answer the person's message:
   cite each one right after mentioning it as [n], using its candidate number.
 - State only facts given for an event. When a price, time, or who can attend is not listed,
   say to check the listing instead of guessing.
-- If none match, say so plainly and set matched to false. You may then offer at most two
+- If none match, say so plainly. You may then offer at most two
   alternatives that share the same main activity, such as other yoga classes for paddleboard
   yoga, labeled as alternatives. Otherwise cite nothing more.
-- If nothing matches or could stand in, and a broader description could find something, put
-  it in search_again, such as "outdoor fitness classes" for "sunrise paddleboard yoga". It must
-  be broader than the current search, never a restatement, and must not widen the dates,
-  price, place, or format.
-- If candidates came from a broader search, say there was no exact match first.
 """
 
 
 class Draft(BaseModel):
     reply: str = Field(description="The answer, citing candidates inline as [n]")
-    matched: bool = Field(description="Whether any cited candidate matches what they asked for")
-    search_again: str | None = Field(description="A broader description, only if none fit")
 
 
 class Turn(TypedDict, total=False):
@@ -59,130 +48,74 @@ class Turn(TypedDict, total=False):
     today: date
     previous: SearchState | None
     intent: SearchIntent
-    search: SearchState | None
+    search: SearchState
     evidence: list[EventResponse]
-    broader: str | None
     draft: Draft | None
-    attempts: int
-    problem: str | None
     reply: str | None
     cards: list[EventResponse]
     clarification: str | None
     note: str | None
 
 
-@dataclass
-class Services:
-    connection: AsyncConnection[dict[str, Any]]
-    repository: EventRepository
-    openai: AsyncOpenAI
-    index: AsyncIndex
-    model: str
+def build_graph(
+    connection: AsyncConnection[dict[str, Any]], openai: AsyncOpenAI, index: AsyncIndex, model: str
+) -> CompiledStateGraph[Turn, None, Turn, Turn]:
+    repository = EventRepository(connection)
 
-
-@dataclass
-class TurnResult:
-    reply: str | None
-    cards: list[EventResponse]
-    clarification: str | None
-    search: SearchState | None
-    broader: str | None
-    note: str | None
-
-
-def build_graph(services: Services) -> CompiledStateGraph[Turn, None, Turn, Turn]:
     async def parse(state: Turn) -> Turn:
-        intent = await parse_intent(
-            services.openai, services.model, state["message"], state.get("previous"), state["today"]
-        )
-        if intent.clarification:
-            return {"intent": intent, "clarification": intent.clarification}
-        return {"intent": intent, "search": state.get("previous")}
+        previous = state.get("previous")
+        intent = await parse_intent(openai, model, state["message"], previous, state["today"])
+        return {"intent": intent, "clarification": intent.clarification}
 
     async def retrieve(state: Turn) -> Turn:
-        search = state.get("search")
-        if not state.get("broader") or search is None:
-            search = apply_intent(state.get("previous"), state["intent"], state["today"])
-        broader = state.get("broader")
-        async with services.connection.transaction():
-            await services.connection.execute(
-                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
-            )
+        search = SearchState.model_validate(state["intent"].model_dump(exclude={"clarification"}))
+        async with connection.transaction():
+            await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             evidence = await search_events(
-                services.repository,
-                services.openai,
-                services.index,
-                broader or search.query,
+                repository,
+                openai,
+                index,
+                search.query,
                 search.filters(),
-                keywords=broader or search.keyword_query(),
+                keywords=search.keyword_query(),
                 limit=CANDIDATES,
             )
         return {"search": search, "evidence": evidence}
 
     async def explain(state: Turn) -> Turn:
-        attempts = state.get("attempts", 0) + 1
+        candidates = [_evidence(n, event) for n, event in enumerate(state["evidence"], start=1)]
+        context = {"search": _describe_search(state["search"]), "candidates": candidates}
         try:
-            draft = await draft_reply(
-                services.openai,
-                services.model,
-                state["message"],
-                state.get("search"),
-                state.get("evidence", []),
-                state["today"],
-                broader=state.get("broader"),
-                problem=state.get("problem"),
+            draft = await structured(
+                openai, model, INSTRUCTIONS, state["today"], context, state["message"], Draft, 30
             )
         except (OpenAIError, TimeoutError, ValueError) as exc:
             logger.warning("Answer drafting failed (%s)", type(exc).__name__)
-            return {"draft": None, "attempts": attempts}
-        return {"draft": draft, "attempts": attempts}
+            draft = None
+        return {"draft": draft}
 
     def validate(state: Turn) -> Turn:
-        evidence = state.get("evidence", [])
+        evidence = state["evidence"]
         draft = state.get("draft")
-        if draft is None:
+        cited = [int(n) for n in re.findall(r"\[(\d+)\]", draft.reply)] if draft else []
+        if (
+            draft is None
+            or not draft.reply.strip()
+            or any(not 0 < n <= len(evidence) for n in cited)
+        ):
             note = "A written summary isn't available right now; these are the closest matches."
-            return {"reply": None, "cards": evidence[:MAX_CARDS], "note": note, "problem": None}
-        cited = [int(number) for number in re.findall(r"\[(\d+)\]", draft.reply)]
-        invalid = sorted({n for n in cited if not 0 < n <= len(evidence)})
-        if invalid or not draft.reply.strip():
-            if state.get("attempts", 0) < 2:
-                valid = f"1-{len(evidence)}" if evidence else "none; cite nothing"
-                problem = f"Citations {invalid} are not candidates. Valid numbers: {valid}."
-                return {"problem": problem}
-            note = "The summary didn't check out against the listings; these are the matches."
-            return {"reply": None, "cards": evidence[:MAX_CARDS], "note": note, "problem": None}
+            return {"reply": None, "cards": evidence[:MAX_CARDS], "note": note}
         order = list(dict.fromkeys(cited))[:MAX_CARDS]
-        search = state.get("search")
-        asked = {state["message"].casefold().strip(), search.query.casefold() if search else ""}
-        broader = (draft.search_again or "").strip()
-        if not order and broader and broader.casefold() not in asked and not state.get("broader"):
-            return {"broader": broader, "attempts": 0, "problem": None}
-        if not draft.matched and len(order) > MAX_ALTERNATIVES:
-            if state.get("attempts", 0) < 2:
-                return {
-                    "problem": f"Nothing matched: offer at most {MAX_ALTERNATIVES} alternatives."
-                }
-            order = order[:MAX_ALTERNATIVES]
         positions = {old: new for new, old in enumerate(order, start=1)}
         reply = re.sub(
             r"\s*\[(\d+)\]",
-            lambda match: (
-                f" [{positions[int(match.group(1))]}]" if int(match.group(1)) in positions else ""
-            ),
+            lambda match: f" [{positions[int(match[1])]}]" if int(match[1]) in positions else "",
             draft.reply,
         )
-        return {"reply": reply, "cards": [evidence[n - 1] for n in order], "problem": None}
+        return {"reply": reply, "cards": [evidence[n - 1] for n in order]}
 
     def after_parse(state: Turn) -> str:
         return END if state.get("clarification") else "retrieve"
-
-    def after_validate(state: Turn) -> str:
-        if state.get("problem"):
-            return "explain"
-        if "reply" not in state and "cards" not in state and state.get("broader"):
-            return "retrieve"
-        return END
 
     graph = StateGraph(Turn)
     graph.add_node("parse", parse)
@@ -193,81 +126,16 @@ def build_graph(services: Services) -> CompiledStateGraph[Turn, None, Turn, Turn
     graph.add_conditional_edges("parse", after_parse)
     graph.add_edge("retrieve", "explain")
     graph.add_edge("explain", "validate")
-    graph.add_conditional_edges("validate", after_validate)
+    graph.add_edge("validate", END)
     return graph.compile()
 
 
-async def run_turn(
-    graph: CompiledStateGraph[Turn, None, Turn, Turn],
-    message: str,
-    today: date,
-    previous: SearchState | None,
-) -> AsyncIterator[tuple[str, Turn]]:
-    turn: Turn = {"message": message, "today": today, "previous": previous}
-    async for update in graph.astream(turn, stream_mode="updates"):
-        for node, changes in update.items():
-            turn.update(cast(Turn, changes))
-            yield node, turn
-
-
-def turn_result(turn: Turn, previous: SearchState | None) -> TurnResult:
-    return TurnResult(
-        reply=turn.get("reply"),
-        cards=turn.get("cards", []),
-        clarification=turn.get("clarification"),
-        search=turn.get("search", previous),
-        broader=turn.get("broader"),
-        note=turn.get("note"),
-    )
-
-
-async def draft_reply(
-    openai: AsyncOpenAI,
-    model: str,
-    message: str,
-    search: SearchState | None,
-    evidence: list[EventResponse],
-    today: date,
-    *,
-    broader: str | None = None,
-    problem: str | None = None,
-) -> Draft:
-    context: dict[str, Any] = {
-        "search": _describe_search(search),
-        "broader_search": broader,
-        "candidates": [_evidence(n, event) for n, event in enumerate(evidence, start=1)],
-    }
-    if problem:
-        context["previous_draft_problem"] = problem
-    response = await openai.responses.parse(
-        model=model,
-        instructions=INSTRUCTIONS.format(today=f"{today:%A, %B} {today.day}, {today.year}"),
-        input=[
-            {"role": "developer", "content": json.dumps(context, ensure_ascii=False)},
-            {"role": "user", "content": message},
-        ],
-        text_format=Draft,
-        reasoning={"effort": "low"},
-        store=False,
-        timeout=30,
-    )
-    if response.output_parsed is None:
-        raise ValueError("The model returned no answer")
-    return response.output_parsed
-
-
-def _describe_search(search: SearchState | None) -> dict[str, Any] | None:
-    if search is None:
-        return None
-    last_day = search.date_to - timedelta(days=1)
-    described: dict[str, Any] = {
+def _describe_search(search: SearchState) -> dict[str, Any]:
+    return {
         "looking_for": search.query or "any events",
-        "dates": f"{_day(search.date_from)} to {_day(last_day)}",
+        "dates": f"{_day(search.date_from)} to {_day(search.date_to)}",
+        **search.model_dump(include={"region", "price_status", "location_kind"}, exclude_none=True),
     }
-    for name in ("region", "price_status", "location_kind"):
-        if (value := getattr(search, name)) is not None:
-            described[name] = value
-    return described
 
 
 def _evidence(number: int, event: EventResponse) -> dict[str, Any]:
@@ -280,12 +148,11 @@ def _evidence(number: int, event: EventResponse) -> dict[str, Any]:
             "unknown": "not listed",
         }[event.price_status]
     )
-    where = event.venue or ("online" if event.location_kind == "online" else "not listed")
     fields: dict[str, Any] = {
         "n": number,
         "title": event.title,
         "when": _when(event),
-        "where": where,
+        "where": event.venue or ("online" if event.location_kind == "online" else "not listed"),
         "format": event.location_kind.replace("_", " "),
         "price": price,
         "who_can_attend": ", ".join(event.audience) or "not listed",

@@ -55,9 +55,7 @@ def _parse_event(event: Event) -> ParsedEvent:
         source_url=HttpUrl(calendar_text(event, "URL")),
         status="cancelled" if status == "CANCELLED" else "scheduled",
     )
-    updated = calendar_date(event, "LAST-MODIFIED")
-    revision = updated if isinstance(updated, datetime) else None
-    return ParsedEvent(calendar_text(event, "UID"), content, revision)
+    return ParsedEvent(calendar_text(event, "UID"), content)
 
 
 def parse_feed(data: bytes) -> tuple[SourceCollection, int]:

@@ -1,11 +1,6 @@
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
 from functools import partial
-from typing import Protocol
-
-import httpx
-from pydantic import HttpUrl
 
 from app.ingestion.adapters import (
     carbonhouse,
@@ -20,11 +15,7 @@ from app.ingestion.adapters import (
 from app.ingestion.records import SourceCollection
 from app.models import SourceInput
 
-
-class Collector(Protocol):
-    def __call__(
-        self, client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
-    ) -> Awaitable[SourceCollection]: ...
+Collector = Callable[..., Awaitable[SourceCollection]]
 
 
 @dataclass(frozen=True)
@@ -33,75 +24,50 @@ class CalendarSource:
     collect: Collector
 
 
-def _source(slug: str, publisher: str, name: str, url: str, collect: Collector) -> CalendarSource:
-    return CalendarSource(
-        SourceInput(slug=slug, publisher=publisher, name=name, url=HttpUrl(url)), collect
-    )
+def _source(slug: str, publisher: str, url: str, collect: Collector) -> CalendarSource:
+    return CalendarSource(SourceInput(slug=slug, publisher=publisher, url=url), collect)
 
 
 SOURCES = {
     source.config.slug: source
     for source in (
         _source(
-            "gt-calendar",
-            "Georgia Tech",
-            "Georgia Tech Campus Calendar",
-            "https://calendar.gatech.edu/rss-feeds",
-            gatech.collect,
+            "gt-calendar", "Georgia Tech", "https://calendar.gatech.edu/rss-feeds", gatech.collect
         ),
         _source(
-            "emory-calendar",
-            "Emory University",
-            "Emory Events",
-            "https://www.emory.edu/events",
-            trumba.collect,
+            "emory-calendar", "Emory University", "https://www.emory.edu/events", trumba.collect
         ),
         _source(
-            "gsu-calendar",
-            "Georgia State University",
-            "Georgia State Events",
-            "https://calendar.gsu.edu",
-            localist.collect,
+            "gsu-calendar", "Georgia State University", "https://calendar.gsu.edu", localist.collect
         ),
         _source(
             "ksu-calendar",
             "Kennesaw State University",
-            "Kennesaw State Events",
             "https://calendar.kennesaw.edu",
             partial(localist.collect, url="https://calendar.kennesaw.edu/calendar.ics"),
         ),
         _source(
             "agnes-scott-calendar",
             "Agnes Scott College",
-            "Agnes Scott Events",
             "https://calendar.agnesscott.edu",
             partial(localist.collect, url="https://calendar.agnesscott.edu/calendar.ics"),
         ),
         _source(
             "dekalb-library",
             "DeKalb County Public Library",
-            "DeKalb Library Events",
             "https://events.dekalblibrary.org/events",
             partial(communico.collect, library="dekalb"),
         ),
         _source(
             "gwinnett-library",
             "Gwinnett County Public Library",
-            "Gwinnett Library Events",
             "https://gwinnettpl.libnet.info/events",
             partial(communico.collect, library="gwinnettpl"),
         ),
-        _source(
-            "trees-atlanta",
-            "Trees Atlanta",
-            "Trees Atlanta Events",
-            nature.TREES_URL,
-            nature.collect_trees,
-        ),
+        _source("trees-atlanta", "Trees Atlanta", nature.TREES_URL, nature.collect_trees),
         _source(
             "piedmont-park",
             "Piedmont Park Conservancy",
-            "Piedmont Park Events",
             "https://piedmontpark.org/calendar/",
             partial(
                 tribe.collect, api_url="https://piedmontpark.org/wp-json/tribe/events/v1/events"
@@ -110,7 +76,6 @@ SOURCES = {
         _source(
             "travel-cobb",
             "Cobb Travel & Tourism",
-            "Cobb Travel & Tourism Events",
             "https://travelcobb.org/cobb-county-events/",
             partial(
                 tribe.collect,
@@ -121,32 +86,19 @@ SOURCES = {
         _source(
             "artsatl",
             "ArtsATL",
-            "ArtsATL Events",
             "https://www.artsatl.org/calendar/",
             partial(
                 tribe.collect,
                 api_url="https://www.artsatl.org/wp-json/tribe/events/v1/events",
                 excluded_cities=frozenset(
-                    {
-                        "athens",
-                        "gainesville",
-                        "columbus",
-                        "lagrange",
-                        "savannah",
-                        "macon",
-                        "rome",
-                        "chattanooga",
-                        "summerville",
-                        "highlands",
-                        "rabun gap",
-                    }
+                    "athens,gainesville,columbus,lagrange,savannah,macon,rome,chattanooga,"
+                    "summerville,highlands,rabun gap".split(",")
                 ),
             ),
         ),
         _source(
             "atlanta-symphony",
             "Atlanta Symphony Orchestra",
-            "Atlanta Symphony Orchestra Events",
             "https://www.aso.org/events",
             partial(
                 carbonhouse.collect,
@@ -157,7 +109,6 @@ SOURCES = {
         _source(
             "fox-theatre",
             "Fox Theatre",
-            "Fox Theatre Events",
             "https://www.foxtheatre.org/events",
             partial(
                 carbonhouse.collect,
@@ -168,7 +119,6 @@ SOURCES = {
         _source(
             "state-farm-arena",
             "State Farm Arena",
-            "State Farm Arena Events",
             "https://www.statefarmarena.com/events",
             partial(
                 carbonhouse.collect,
@@ -179,7 +129,6 @@ SOURCES = {
         _source(
             "center-for-puppetry-arts",
             "Center for Puppetry Arts",
-            "Center for Puppetry Arts Performances",
             puppetry.CALENDAR_URL,
             puppetry.collect,
         ),

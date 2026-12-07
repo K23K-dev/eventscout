@@ -1,22 +1,14 @@
 import asyncio
 import json
-import logging
-from dataclasses import dataclass, field
 from typing import Any
 
-from openai import AsyncOpenAI, OpenAIError
+from openai import AsyncOpenAI
+from psycopg import AsyncConnection
 from pydantic import BaseModel, Field
 
-from app.database import connect_database
 from app.events.models import Topic
-from app.ingestion.indexing import requeue
-from app.settings import Settings
-
-logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = 1
-_CHUNK = 40
-_CONCURRENCY = 8
 INSTRUCTIONS = """\
 You describe event listings from public calendars for a search index.
 
@@ -34,101 +26,55 @@ class Enrichment(BaseModel):
     topics: list[Topic] = Field(description="The 1-3 topics that best describe the event")
 
 
-@dataclass
-class EnrichReport:
-    enriched: int = 0
-    rejected: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
-    errors: list[str] = field(default_factory=list)
+async def summarize(
+    connection: AsyncConnection[dict[str, Any]],
+    openai: AsyncOpenAI,
+    model: str,
+    rows: list[dict[str, Any]],
+) -> tuple[int, int]:
+    listings = {row["content_hash"]: row for row in rows}
+    semaphore = asyncio.Semaphore(8)
 
+    async def enrich(row: dict[str, Any]) -> Enrichment | None:
+        listing = dict(title=row["title"], tags=row["tags"], description=row["description"][:1500])
+        async with semaphore:
+            try:
+                response = await openai.responses.parse(
+                    model=model,
+                    instructions=INSTRUCTIONS,
+                    input=[{"role": "user", "content": json.dumps(listing, ensure_ascii=False)}],
+                    text_format=Enrichment,
+                    reasoning={"effort": "none"},
+                    store=False,
+                    timeout=30,
+                )
+            except ValueError:
+                return None
+        if (enrichment := response.output_parsed) is None:
+            return None
+        summary = " ".join(enrichment.summary.split())
+        topics = list(dict.fromkeys(enrichment.topics))
+        if not 0 < len(summary) <= 300 or not 0 < len(topics) <= 3:
+            return None
+        return Enrichment(summary=summary, topics=topics)
 
-async def run_enrichment(settings: Settings, *, limit: int = 500) -> EnrichReport:
-    assert settings.openai_api_key is not None
-    report = EnrichReport()
-    async with (
-        connect_database(settings) as connection,
-        AsyncOpenAI(api_key=settings.openai_api_key.get_secret_value()) as openai,
-    ):
-        cursor = await connection.execute(
-            """SELECT content_hash, title, description, tags FROM (
-                   SELECT DISTINCT ON (e.content_hash) e.content_hash, e.title, e.description,
-                          e.tags, CASE WHEN e.all_day
-                            THEN e.start_date::timestamp AT TIME ZONE e.timezone
-                            ELSE e.starts_at END AS starts
-                   FROM eventscout.event_occurrences e
-                   WHERE e.merged_into IS NULL AND e.status = 'scheduled'
-                     AND CASE WHEN e.all_day
-                       THEN (COALESCE(e.end_date, e.start_date + 1)::timestamp
-                             AT TIME ZONE e.timezone) > now()
-                       ELSE COALESCE(e.ends_at, e.starts_at) > now() END
-                     AND NOT EXISTS (
-                       SELECT 1 FROM eventscout.event_enrichments x
-                       WHERE x.content_hash = e.content_hash AND x.prompt_version = %s)
-                   ORDER BY e.content_hash, starts
-               ) listed ORDER BY starts LIMIT %s""",
-            (PROMPT_VERSION, limit),
-        )
-        rows = await cursor.fetchall()
-        semaphore = asyncio.Semaphore(_CONCURRENCY)
-
-        async def enrich(row: dict[str, Any]) -> tuple[str, Enrichment] | Exception | None:
-            async with semaphore:
-                try:
-                    enrichment, usage = await _enrich(openai, settings.openai_model, row)
-                except ValueError:
-                    report.rejected += 1
-                    return None
-                except (OpenAIError, TimeoutError) as exc:
-                    return exc
-                report.input_tokens += usage[0]
-                report.output_tokens += usage[1]
-                return row["content_hash"], enrichment
-
-        for start in range(0, len(rows), _CHUNK):
-            results = await asyncio.gather(*(enrich(row) for row in rows[start : start + _CHUNK]))
-            done = [result for result in results if isinstance(result, tuple)]
-            if done:
-                async with connection.transaction(), connection.cursor() as insert:
-                    await insert.executemany(
-                        """INSERT INTO eventscout.event_enrichments
-                           (content_hash, prompt_version, summary, topics, model)
-                           VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                        [
-                            (hash_, PROMPT_VERSION, e.summary, e.topics, settings.openai_model)
-                            for hash_, e in done
-                        ],
-                    )
-                report.enriched += len(done)
-                await requeue(connection, [hash_ for hash_, _ in done])
-                logger.info("Enriched %s of %s events", report.enriched, len(rows))
-            if failure := next((r for r in results if isinstance(r, Exception)), None):
-                report.errors.append(f"{type(failure).__name__}: {failure}"[:500])
-                break
-    return report
-
-
-async def _enrich(
-    openai: AsyncOpenAI, model: str, row: dict[str, Any]
-) -> tuple[Enrichment, tuple[int, int]]:
-    listing = {"title": row["title"], "tags": row["tags"], "description": row["description"][:1500]}
-    response = await openai.responses.parse(
-        model=model,
-        instructions=INSTRUCTIONS,
-        input=[{"role": "user", "content": json.dumps(listing, ensure_ascii=False)}],
-        text_format=Enrichment,
-        reasoning={"effort": "none"},
-        store=False,
-        timeout=30,
-    )
-    enrichment = response.output_parsed
-    if enrichment is None:
-        raise ValueError("The model returned no enrichment")
-    summary = " ".join(enrichment.summary.split())
-    topics = list(dict.fromkeys(enrichment.topics))
-    if not 0 < len(summary) <= 300 or not 0 < len(topics) <= 3:
-        raise ValueError("Malformed enrichment")
-    usage = (
-        (response.usage.input_tokens, response.usage.output_tokens) if response.usage else (0, 0)
-    )
-    return Enrichment(summary=summary, topics=topics), usage
+    results = await asyncio.gather(*map(enrich, listings.values()), return_exceptions=True)
+    done = {
+        content_hash: result
+        for content_hash, result in zip(listings, results, strict=True)
+        if isinstance(result, Enrichment)
+    }
+    if done:
+        async with connection.transaction(), connection.cursor() as insert:
+            await insert.executemany(
+                """INSERT INTO eventscout.event_enrichments
+                   (content_hash, prompt_version, summary, topics, model)
+                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                [(key, PROMPT_VERSION, e.summary, e.topics, model) for key, e in done.items()],
+            )
+    if failure := next((result for result in results if isinstance(result, BaseException)), None):
+        raise failure
+    for row in rows:
+        if enrichment := done.get(row["content_hash"]):
+            row["summary"], row["topics"] = enrichment.summary, enrichment.topics
+    return len(done), results.count(None)

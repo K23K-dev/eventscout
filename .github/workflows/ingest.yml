@@ -50,8 +50,6 @@ jobs:
               echo
               jq -r '.import.sources[]? | select(.records_seen == 0) | "- **\(.source)** returned no records: \(.issues[0] // "no issue reported")"' report.json
               echo
-              jq -r '.enrichment | "**Enrichment:** " + if . then "\(.enriched) new summaries, \(.rejected) rejected, \(.errors | length) errors" else "did not run, see the log" end' report.json
-              echo
-              jq -r '.index | "**Search index:** " + if . then "\(.embedded) embedded, \(.removed) removed, \(.errors | length) errors" else "did not run, see the log" end' report.json
+              jq -r '.index | "**Search index:** " + if . then "\(.enriched) new summaries (\(.rejected) rejected), \(.embedded) embedded, \(.removed) removed, \(.errors | length) errors" else "did not run, see the log" end' report.json
             fi
           } >> "$GITHUB_STEP_SUMMARY"

@@ -19,8 +19,6 @@ def create_events_router(settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api/events")
 
     async def repository() -> AsyncGenerator[EventRepository]:
-        if settings.missing("database_url"):
-            raise HTTPException(status_code=503, detail="The event catalog is unavailable.")
         try:
             async with (
                 asyncio.timeout(8),
@@ -32,7 +30,7 @@ def create_events_router(settings: Settings) -> APIRouter:
                 )
                 await connection.execute("SET LOCAL statement_timeout = '5s'")
                 yield EventRepository(connection)
-        except (DatabaseError, TimeoutError) as exc:
+        except (DatabaseError, RuntimeError, TimeoutError) as exc:
             logger.warning("Event catalog request failed: %s", type(exc).__name__)
             raise HTTPException(
                 status_code=503, detail="The event catalog is temporarily unavailable."
