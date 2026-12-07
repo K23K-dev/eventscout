@@ -48,7 +48,7 @@ jobs:
               echo '| --- | ---: | ---: |'
               jq -r '.import.sources[]? | "| \(.source) | \(.records_seen) | \(.issues | length) |"' report.json
               echo
-              jq -r '.import.sources[]? | select(.records_seen == 0) | "- **\(.source)** returned no records: \(.issues[0] // "no issue reported")"' report.json
+              jq -r '.import.sources[]? | select(.records_seen == 0) | if (.issues | length) > 0 then "- **Warning** · **\(.source)** returned no records. \(.issues[0])" else "- **\(.source)** returned no records." end' report.json
               echo
               jq -r '.index | "**Search index:** " + if . then "\(.enriched) new summaries (\(.rejected) rejected), \(.embedded) embedded, \(.removed) removed, \(.errors | length) errors" else "did not run, see the log" end' report.json
             fi

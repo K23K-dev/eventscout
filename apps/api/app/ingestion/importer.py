@@ -31,7 +31,9 @@ class ImportReport:
 
     @property
     def failed(self) -> bool:
-        return any(source.records_seen == 0 and source.issues for source in self.sources)
+        return bool(self.sources) and all(
+            source.records_seen == 0 and source.issues for source in self.sources
+        )
 
 
 def _client() -> httpx.AsyncClient:

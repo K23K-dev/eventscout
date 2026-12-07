@@ -6,8 +6,16 @@ import httpx
 async def fetch_bytes(
     client: httpx.AsyncClient, url: str, *, params: dict[str, str] | None = None
 ) -> bytes:
-    async with asyncio.timeout(60):
-        response = await client.get(url, params=params)
+    async def get() -> httpx.Response:
+        async with asyncio.timeout(60):
+            return await client.get(url, params=params)
+
+    try:
+        response = await get()
+    except (httpx.ReadTimeout, TimeoutError):
+        # Retry this page once without restarting the feed.
+        await asyncio.sleep(1)
+        response = await get()
     response.raise_for_status()
     return response.content
 
