@@ -1,12 +1,10 @@
-"""Postgres event storage; every write owns one complete transaction."""
-
 from typing import Any
 from uuid import UUID
 
 from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
 
-from app.storage.models import EventContent, EventObservation, SourceInput
+from app.models import EventContent, EventObservation, SourceInput
 
 _CONTENT_COLUMNS = tuple(EventContent.model_fields)
 _COLUMN_NAMES = sql.SQL(", ").join(sql.Identifier(name) for name in _CONTENT_COLUMNS)
@@ -17,13 +15,10 @@ _CONTENT_ASSIGNMENTS = sql.SQL(", ").join(
 
 
 class EventStore:
-    """Catalog writes on one caller's idle autocommit connection."""
-
     def __init__(self, connection: AsyncConnection[dict[str, Any]]) -> None:
         self._connection = connection
 
     async def upsert_source(self, source: SourceInput) -> UUID:
-        """The source's ID; one statement, so it needs no explicit transaction."""
         cursor = await self._connection.execute(
             """
             INSERT INTO eventscout.sources (slug, publisher, name, url)
@@ -47,7 +42,6 @@ class EventStore:
         merge_ids: tuple[UUID, ...] = (),
         update_content: bool = True,
     ) -> None:
-        """Save a matched group in one transaction; its first observation is canonical."""
         identities = [(member.source_id, member.external_id) for member in observations]
         content_hash = observations[0].content.content_hash()
         values = _content_values(observations[0].content)

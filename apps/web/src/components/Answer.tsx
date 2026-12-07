@@ -28,7 +28,6 @@ export function Answer({ id, answer, backTo }: { id: string; answer: AnswerData;
   )
 }
 
-/** Plain text with [n] citations linked to their cards and **bold** event names; never HTML. */
 function renderReply(text: string, id: string) {
   return text.split(/(\[\d+\]|\*\*[^*]+\*\*)/g).map((part, index) => {
     const citation = /^\[(\d+)\]$/.exec(part)

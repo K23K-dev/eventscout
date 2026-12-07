@@ -14,7 +14,6 @@ export function PageShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   const navigationType = useNavigationType()
   useEffect(() => {
-    // A replaced address (such as a new chat getting its link) keeps the reader's place.
     if (navigationType === 'REPLACE') return
     window.scrollTo(0, 0)
     document.getElementById('main')?.focus({ preventScroll: true })

@@ -1,5 +1,3 @@
-"""Source observations shared by the calendar adapters."""
-
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -9,9 +7,8 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import ValidationError
 
-from app.storage.models import EventContent
+from app.models import EventContent
 
-# What a failed download or malformed publisher data raises while one record is read.
 _RECORD_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, TypeError, LookupError, AttributeError)
 
 
@@ -19,11 +16,13 @@ _RECORD_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, TypeError, LookupEr
 class ParsedEvent:
     external_id: str
     content: EventContent
-    # The publisher's own revision time, when the feed has one.
     source_updated_at: datetime | None = None
     image_url: str | None = None
-    # The source URL is a listing page shared by many events, so matching can't key on it.
     source_url_is_collection: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.external_id.strip():
+            raise ValueError("Missing a stable event ID")
 
 
 @dataclass(frozen=True)
@@ -34,16 +33,12 @@ class ParseIssue:
 
 @dataclass
 class SourceCollection:
-    """A calendar's events, issues and warnings; the runner merges repeated event IDs."""
-
     events: list[ParsedEvent] = field(default_factory=list)
     records_seen: int = 0
     issues: list[ParseIssue] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
 
     @contextmanager
     def issue_if_fails(self, external_id: str | None) -> Iterator[None]:
-        """Report a record or page that fails to download or parse, then carry on."""
         try:
             yield
         except _RECORD_ERRORS as exc:
@@ -60,7 +55,6 @@ def issue_message(exc: BaseException) -> str:
 
 
 def in_window(content: EventContent, start: datetime, end: datetime) -> bool:
-    """Include ongoing events in a half-open window, after merging source revisions."""
     if content.start_date is not None:
         timezone = ZoneInfo(content.timezone)
         begins = datetime.combine(content.start_date, time.min, timezone)

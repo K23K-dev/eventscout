@@ -1,5 +1,3 @@
-"""Collect actual showings from Carbonhouse's public venue calendars."""
-
 import json
 import re
 from datetime import datetime
@@ -11,22 +9,21 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl
 
-from app.ingestion.http import fetch_bytes, fetch_pages
-from app.ingestion.parsing import (
+from app.ingestion.adapters.http import fetch_bytes, fetch_pages
+from app.ingestion.adapters.parsing import (
     cost_price,
     described_price,
-    http_url,
     image_url,
     local_time,
     months,
     text,
 )
-from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
-from app.storage.models import ATLANTA, EventContent
+from app.ingestion.records import ParsedEvent, SourceCollection
+from app.models import ATLANTA, EventContent
 
 
 def _url(value: object, base: str) -> str:
-    return str(http_url(urljoin(base, unescape(str(value)))))
+    return str(HttpUrl(urljoin(base, unescape(str(value)))))
 
 
 def _event_schema(soup: BeautifulSoup) -> dict[str, Any]:
@@ -62,7 +59,7 @@ def _showing_start(showing: Tag) -> datetime | None:
     return local_time(value)
 
 
-def _parse_detail(html: bytes, url: str, default_venue: str) -> tuple[list[ParsedEvent], list[str]]:
+def _parse_detail(html: bytes, url: str, default_venue: str) -> list[ParsedEvent]:
     soup = BeautifulSoup(html, "html.parser")
     title = text(soup, "h1")
     description = text(soup, ".event_description")
@@ -80,7 +77,6 @@ def _parse_detail(html: bytes, url: str, default_venue: str) -> tuple[list[Parse
     price_status, price_details = cost_price(cost) if cost else described_price(description)
     showings = soup.select("[data-showing-id], [id^='showing_']")
     events: list[ParsedEvent] = []
-    warnings: list[str] = []
     for showing in showings:
         identity = str(
             showing.get("data-showing-id") or str(showing.get("id", "")).removeprefix("showing_")
@@ -89,12 +85,8 @@ def _parse_detail(html: bytes, url: str, default_venue: str) -> tuple[list[Parse
             raise ValueError("Missing stable showing ID")
         starts_at = _showing_start(showing)
         if starts_at is None:
-            warnings.append(
-                f"{title}: showing {identity} has a TBA start; excluded until scheduled."
-            )
             continue
         ends_at = None
-        # A series-wide JSON-LD end is not the duration of each performance.
         if (
             len(showings) == 1
             and isinstance(schema.get("startDate"), str)
@@ -137,7 +129,7 @@ def _parse_detail(html: bytes, url: str, default_venue: str) -> tuple[list[Parse
                 image_url=image_url(schema.get("image")),
             )
         )
-    return events, warnings
+    return events
 
 
 async def collect(
@@ -148,7 +140,6 @@ async def collect(
     window_start: datetime,
     window_end: datetime,
 ) -> SourceCollection:
-    """Read the month calendars' JSON, then each detail page; every showing is its own event."""
     result = SourceCollection()
     parts = urlsplit(calendar_url)
     origin = f"{parts.scheme}://{parts.netloc}"
@@ -170,25 +161,14 @@ async def collect(
                     continue
                 for anchor in BeautifulSoup(markup, "html.parser").select("h3 a[href]"):
                     url = _url(anchor.get("href"), origin)
-                    if urlsplit(url).hostname != parts.hostname:
-                        raise ValueError("Calendar detail unexpectedly leaves the publisher")
-                    if "/events/detail/" not in urlsplit(url).path:
-                        result.warnings.append(
-                            f"Excluded program overview without individual showing IDs: {url}"
-                        )
-                        continue
-                    urls.add(url)
-    if len(urls) > 300:
-        result.issues.append(ParseIssue(None, "Calendar exceeds the 300-detail limit"))
-        return result
+                    if "/events/detail/" in urlsplit(url).path:
+                        urls.add(url)
     ordered = sorted(urls)
     for url, page in zip(ordered, await fetch_pages(client, ordered), strict=True):
         with result.issue_if_fails(url):
             if isinstance(page, BaseException):
                 raise page
-            events, warnings = _parse_detail(page, url, default_venue)
-            result.warnings.extend(warnings)
+            events = _parse_detail(page, url, default_venue)
             result.records_seen += len(events)
             result.events.extend(events)
-    result.warnings = sorted(set(result.warnings))
     return result

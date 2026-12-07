@@ -11,6 +11,13 @@
     "format": "prettier --write .",
     "typecheck": "tsc -b"
   },
+  "prettier": {
+    "semi": false,
+    "singleQuote": true,
+    "arrowParens": "avoid",
+    "printWidth": 100,
+    "endOfLine": "auto"
+  },
   "dependencies": {
     "@supabase/auth-js": "2.117.2",
     "@tanstack/react-query": "5.103.1",

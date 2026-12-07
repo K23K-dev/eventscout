@@ -1,5 +1,3 @@
-"""Collect public calendars, reconcile exact matches, and persist bounded imports."""
-
 import asyncio
 import logging
 from dataclasses import dataclass, field
@@ -14,12 +12,13 @@ from app.database import connect_database
 from app.ingestion.matching import CatalogRecord, EventGroup, Observation, group_events
 from app.ingestion.records import ParsedEvent, in_window
 from app.ingestion.sources import SOURCES, CalendarSource
+from app.ingestion.store import EventStore
+from app.models import EventContent, EventObservation
 from app.settings import Settings
-from app.storage.models import EventContent, EventObservation
-from app.storage.store import EventStore
 
 logger = logging.getLogger(__name__)
 _PRIORITY = {slug: index for index, slug in enumerate(SOURCES)}
+_EARLIEST = datetime.min.replace(tzinfo=UTC)
 
 
 @dataclass
@@ -27,7 +26,6 @@ class SourceReport:
     source: str
     records_seen: int = 0
     issues: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -39,7 +37,6 @@ class ImportReport:
 
     @property
     def failed(self) -> bool:
-        """Fail when a calendar could not be read at all; listing-level issues are routine."""
         return any(source.records_seen == 0 and source.issues for source in self.sources)
 
 
@@ -69,31 +66,17 @@ async def _collect(
         summary.issues.extend(
             f"{issue.external_id or 'feed'}: {issue.message}" for issue in collection.issues
         )
-        summary.warnings.extend(collection.warnings)
-        identities: dict[str, list[ParsedEvent]] = {}
+        newest: dict[str, ParsedEvent] = {}
         for event in collection.events:
-            identities.setdefault(event.external_id, []).append(event)
-        events: list[ParsedEvent] = []
-        for external_id, versions in identities.items():
-            revisions = [event.source_updated_at for event in versions]
-            if all(revision is not None for revision in revisions):
-                latest = max(revision for revision in revisions if revision is not None)
-                newest = [event for event in versions if event.source_updated_at == latest]
-            else:
-                newest = versions
-            if len({event.content.content_hash() for event in newest}) != 1:
-                summary.issues.append(f"{external_id}: conflicting source observations")
-                continue
-            chosen = max(
-                newest,
-                key=lambda event: event.source_updated_at or datetime.min.replace(tzinfo=UTC),
-            )
-            events.append(chosen)
+            revision = event.source_updated_at or _EARLIEST
+            kept = newest.get(event.external_id)
+            if kept is None or revision > (kept.source_updated_at or _EARLIEST):
+                newest[event.external_id] = event
         observations.extend(
             Observation(
                 source.config.slug, source.config.publisher, _PRIORITY[source.config.slug], event
             )
-            for event in events
+            for event in newest.values()
         )
     return observations
 
@@ -167,17 +150,10 @@ def _groups(
         )
     ]
     report.unique_events = len(upcoming)
-    for group in groups:
-        if group.conflict:
-            for member in group.observations:
-                warning = "Ambiguous duplicate evidence; distinct occurrences were kept separate."
-                if warning not in summaries[member.source].warnings:
-                    summaries[member.source].warnings.append(warning)
     return groups
 
 
 async def run_import(settings: Settings, *, source_names: list[str] | None = None) -> ImportReport:
-    """Import the next 90 days from the selected calendars, or from all of them."""
     sources = [SOURCES[name] for name in dict.fromkeys(source_names or SOURCES)]
     start = datetime.now(UTC)
     end = start + timedelta(days=90)

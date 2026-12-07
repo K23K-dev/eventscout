@@ -1,5 +1,3 @@
-"""The chat API contract: requests, streamed answers, and stored conversations."""
-
 from typing import Literal
 from uuid import UUID
 

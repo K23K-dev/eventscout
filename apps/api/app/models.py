@@ -1,8 +1,5 @@
-"""Validated source observations and canonical event content."""
-
 import hashlib
 import json
-import re
 from datetime import UTC, date
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
@@ -20,10 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-# Every calendar publishes Atlanta wall-clock times.
 ATLANTA = ZoneInfo("America/New_York")
-_CANCELLED_TITLE = re.compile(r"^[\s*\[(]*(?:cancelled|canceled)\b", re.I)
-# Timestamps must carry a timezone; they are stored in UTC.
 UtcDatetime = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
 
 
@@ -63,8 +57,8 @@ class EventContent(_FrozenModel):
     @model_validator(mode="before")
     @classmethod
     def cancelled_title(cls, data: Any) -> Any:
-        # Publishers often cancel an event only by renaming it ("CANCELLED: ...").
-        if isinstance(data, dict) and _CANCELLED_TITLE.match(str(data.get("title", ""))):
+        title = str(data.get("title", "")) if isinstance(data, dict) else ""
+        if title.lstrip(" *[(").casefold().startswith(("cancelled", "canceled")):
             return {**data, "status": "cancelled"}
         return data
 
@@ -104,7 +98,6 @@ class EventContent(_FrozenModel):
         return self
 
     def content_hash(self) -> str:
-        """Hash normalized content only, independently of fetch metadata."""
         content = json.dumps(
             self.model_dump(mode="json"),
             sort_keys=True,

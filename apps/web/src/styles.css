@@ -1,10 +1,8 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
-/* The app is always dark, so shadcn's dark: variants always apply. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Georgia Tech colors: GT Navy (#003057) surfaces, Tech Gold (#b3a369) accents, WCAG AA. */
 :root {
   color-scheme: dark;
   --radius: 0.5rem;

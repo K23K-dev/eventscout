@@ -1,11 +1,6 @@
 # EventScout web
 
-A React single-page app with two ways in:
-
-- **Discover**: browse and filter the catalog.
-- **Ask**: describe what you're in the mood for and get cited picks from the AI chat.
-
-It talks only to the EventScout API, plus Supabase for Google sign-in.
+A React single-page app with two ways in: **Discover** to browse and filter the catalog, and **Ask** to describe what you're in the mood for and get cited picks from the AI chat. It talks only to the EventScout API, plus Supabase for Google sign-in.
 
 Stack: React 19, React Router 7, TanStack Query, Tailwind CSS v4 with shadcn/ui, Vite, TypeScript, Prettier and ESLint (`pnpm check`).
 
@@ -36,23 +31,13 @@ src/
 
 - **The URL is Discover's state.** Every filter lives in the query string, so links can be shared, the back button works, and TanStack Query caches each filter combination. Only known keys are forwarded to the API, which rejects anything else.
 - **Server state lives in TanStack Query.** Queries are keyed by their inputs, with a 60-second stale time and no automatic retries; error states offer a "Try again" button. Chat history is cached per signed-in account, so switching accounts never shows the previous user's chats.
-- **Streaming without `EventSource`.** The chat endpoint needs a POST body and an `Authorization` header, which `EventSource` can't send. `askEvents` in `lib/api.ts` reads Server-Sent Events from a `fetch` response stream instead. The page then shows, in order:
-  1. a status line (understanding → searching → writing)
-  2. the candidate cards as soon as they arrive
-  3. the answer with numbered citations, which link to their cards
-
-  Answers are saved server-side. After a refresh mid-answer the page polls until the saved turn is done, and if the connection drops, "Try again" sends the message again.
-
-- **Lean sign-in.** `lib/auth.ts` uses `@supabase/auth-js` alone. The full supabase-js client pushed the bundle past 500 kB. Sign-in uses the PKCE flow: the returning one-time code is removed from the address before the router sees it, then exchanged for a session. The session reaches React through `useSyncExternalStore`. Browsing never needs an account, and only the chat sends a token.
-- **Times are Atlanta times.** The catalog is local to Atlanta, so every date and time is formatted in America/New_York with `Intl`, whatever the visitor's timezone. Date-only values (all-day events, URL dates) are treated as calendar days, never as instants.
+- **Streaming without `EventSource`.** The chat endpoint needs a POST body and an `Authorization` header, which `EventSource` can't send, so `askEvents` in `lib/api.ts` reads Server-Sent Events from a `fetch` response stream. The page shows a status line (understanding → searching → writing), then the candidate cards, then the answer, whose numbered citations link to their cards. Answers are saved server-side: after a refresh mid-answer the page polls until the saved turn is done, and if the connection drops, "Try again" sends the message again.
+- **Lean sign-in.** `lib/auth.ts` uses `@supabase/auth-js` alone, because the full supabase-js client pushed the bundle past 500 kB. Sign-in uses the PKCE flow: the returning one-time code is removed from the address before the router sees it, then exchanged for a session, which reaches React through `useSyncExternalStore`. Browsing never needs an account, and only the chat sends a token.
+- **Times are Atlanta times.** The catalog is local to Atlanta, so every date and time is formatted in America/New_York with `Intl`, whatever the visitor's timezone. Date-only values (all-day events, URL dates) are calendar days, never instants.
 - **Cards with or without pictures.** Events whose calendar publishes a picture show it. The rest get a cover tinted with their topic's color and icon, so the grid stays even.
-- **Accessible by default.**
-  - A skip link sits at the top of every page, and focus moves to the main content on navigation.
-  - Result counts are announced politely.
-  - Each card is one big link with a visible focus ring.
-  - The only controls are shadcn/Radix components with keyboard support, never native selects or alerts.
+- **Accessible by default:** a skip link on every page, focus moved to the main content on navigation, result counts announced politely, cards that are one big link with a visible focus ring, and only shadcn/Radix controls with keyboard support, never native selects or alerts.
 - **Theme.** Always dark: Georgia Tech navy surfaces with Tech Gold for primary actions and focus. The tokens are in `styles.css`, and every text pairing meets WCAG AA.
 
 ## Running
 
-`pnpm dev:web` serves the app at <http://localhost:5173>. It expects the API at `http://127.0.0.1:8000`, which `VITE_API_BASE_URL` can override. Sign-in needs `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `apps/web/.env`. Both are public by design.
+`pnpm dev:web` serves the app at <http://localhost:5173> and expects the API at `http://127.0.0.1:8000`, which `VITE_API_BASE_URL` can override. Sign-in needs `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `apps/web/.env`; both are public by design.

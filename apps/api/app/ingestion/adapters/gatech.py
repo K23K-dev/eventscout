@@ -1,8 +1,6 @@
-"""Parse Georgia Tech's RSS records without guessing missing event details."""
-
 import asyncio
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 from html import unescape
 from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
@@ -11,19 +9,23 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl
 
-from app.ingestion.http import fetch_bytes
-from app.ingestion.parsing import (
+from app.ingestion.adapters.http import fetch_bytes
+from app.ingestion.adapters.parsing import (
     PriceStatus,
     cost_price,
     described_price,
-    http_url,
     location_kind,
     text,
 )
 from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection, issue_message
-from app.storage.models import EventContent
+from app.models import EventContent
 
-_REGISTRATION = re.compile(r"\b(?:register|registration|rsvp|tickets?|sign[ -]?up)\b", re.I)
+_REGISTRATION = re.compile(
+    r"\b(?:register|registration|rsvp|tickets?|sign[ -]?up|join online)\b", re.I
+)
+_ACADEMIC_NOTICE = re.compile(
+    r"\bdeadline\b|^(?:fall|spring|winter|summer|thanksgiving) break\b", re.I
+)
 _LABELS = (
     "Summary sentence",
     "Summary",
@@ -45,7 +47,6 @@ _LABEL_PATTERN = re.compile(
     re.MULTILINE,
 )
 
-# GT's RSS index links seminars to the conference feed; the real seminar feed is term 16.
 FEEDS = {
     "arts": 12,
     "career": 13,
@@ -55,7 +56,6 @@ FEEDS = {
     "seminar": 16,
     "special": 17,
     "sports": 18,
-    "student": 19,
     "workshop": 20,
 }
 
@@ -63,7 +63,6 @@ FEEDS = {
 async def collect(
     client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
 ) -> SourceCollection:
-    """Every category view's records; the import keeps each event's newest version."""
     result = SourceCollection()
     semaphore = asyncio.Semaphore(2)
 
@@ -75,39 +74,18 @@ async def collect(
     feeds = await asyncio.gather(*(feed(term) for term in FEEDS.values()), return_exceptions=True)
     for name, parsed in zip(FEEDS, feeds, strict=True):
         if isinstance(parsed, BaseException):
-            if name == "student":
-                result.warnings.append(
-                    "Student-sponsored feed is unavailable; coverage of that category is partial"
-                )
-            else:
-                result.issues.append(ParseIssue(None, f"{name}: {issue_message(parsed)}"))
+            result.issues.append(ParseIssue(None, f"{name}: {issue_message(parsed)}"))
             continue
         result.records_seen += parsed.records_seen
         result.issues.extend(parsed.issues)
-        for event in parsed.events:
-            if re.search(
-                r"\b(?:application|grade substitution|withdrawal|progress report) deadline\b",
-                event.content.title,
-                re.I,
-            ) or re.fullmatch(
-                r"(?:Fall|Spring|Winter|Summer|Thanksgiving) Break"
-                r"(?:\s*[-:]\s*(?:No Classes|Campus Closed))?",
-                event.content.title,
-                re.I,
-            ):
-                continue
-            result.events.append(event)
+        result.events.extend(
+            event for event in parsed.events if not _ACADEMIC_NOTICE.search(event.content.title)
+        )
     return result
 
 
 def _decode(value: str) -> str:
-    # GT sometimes double-escapes entities in already escaped RSS HTML.
-    for _ in range(3):
-        decoded = unescape(value)
-        if decoded == value:
-            break
-        value = decoded
-    return value
+    return unescape(unescape(value))
 
 
 def _text(html: str) -> str:
@@ -118,11 +96,8 @@ def _sections(html: str) -> tuple[str, dict[str, str]]:
     matches = list(_LABEL_PATTERN.finditer(html))
     sections = {}
     for index, match in enumerate(matches):
-        label = match.group(1)
-        if label in sections:
-            raise ValueError(f"Repeated {label!r} metadata is ambiguous")
         end = matches[index + 1].start() if index + 1 < len(matches) else len(html)
-        sections[label] = html[match.end() : end].strip()
+        sections[match.group(1)] = html[match.end() : end].strip()
     return html[: matches[0].start()] if matches else html, sections
 
 
@@ -141,34 +116,21 @@ def _time_values(html: str) -> list[str]:
     ]
 
 
-def _event_time(html: str) -> tuple[datetime | None, datetime | None, date | None, date | None]:
+def _event_time(html: str) -> tuple[datetime, datetime | None]:
     values = _time_values(html)
     if len(values) not in (1, 2):
         raise ValueError("Expected one or two timestamps in Event time")
-    date_only = [bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)) for value in values]
-    if all(date_only):
-        dates = [date.fromisoformat(value) for value in values]
-        if len(dates) == 2 and dates[1] != dates[0]:
-            raise ValueError(
-                "Multi-day date-only event needs explicit inclusive/exclusive end semantics"
-            )
-        return None, None, dates[0], dates[0] + timedelta(days=1)
-    if any(date_only):
-        raise ValueError("Event time mixes dates and timestamps")
     times = [_aware_time(value) for value in values]
-    if re.search(r"\ball[ -]day\b", _text(html), re.IGNORECASE):
-        raise ValueError("All-day event has timestamps; date boundaries need review")
-    return times[0], times[1] if len(times) == 2 else None, None, None
+    return times[0], times[1] if len(times) == 2 else None
 
 
 def _safe_url(value: str, *, base: str = "") -> HttpUrl:
     decoded = _decode(value).strip()
-    return http_url(urljoin(base, decoded) if base else decoded)
+    return HttpUrl(urljoin(base, decoded) if base else decoded)
 
 
 def _description(prefix: str, sections: dict[str, str]) -> str:
     soup = BeautifulSoup(prefix, "html.parser")
-    # Drupal prepends the title, author, and publication timestamp in top-level spans.
     removed = 0
     for node in list(soup.children):
         if isinstance(node, Tag) and node.name == "span" and removed < 3:
@@ -181,7 +143,6 @@ def _description(prefix: str, sections: dict[str, str]) -> str:
 
 
 def _leading_text(html: str) -> str:
-    # The bare field value precedes contact paragraphs and unrelated nested metadata.
     return _text(html.split("<", maxsplit=1)[0])
 
 
@@ -198,65 +159,18 @@ def _labels(soup: BeautifulSoup, path: str) -> list[str]:
     )
 
 
-def _registration_url(soup: BeautifulSoup, source_url: str, description: str) -> HttpUrl | None:
-    candidates: list[tuple[int, str, HttpUrl]] = []
+def _registration_url(soup: BeautifulSoup, source_url: str) -> HttpUrl | None:
     for anchor in soup.find_all("a"):
         href = anchor.get("href")
-        if not isinstance(href, str):
-            continue
-        label = _text(str(anchor))
-        explicit_label = bool(
-            re.search(
-                r"\b(register|registration|rsvp|sign[ -]?up|tickets?|join online)\b", label, re.I
-            )
-        )
-        registration_path = bool(
-            re.search(r"[/_-](register|registration|rsvp)(?:[/_?=-]|$)", href, re.I)
-        )
-        context = anchor.find_parent(["p", "li"])
-        generic_label = label.casefold() in {"here", "click here"} or label.startswith(
-            ("https://", "http://", "www.")
-        )
-        contextual_link = (
-            generic_label
-            and context is not None
-            and bool(_REGISTRATION.search(context.get_text(" ")))
-        )
-        previous = context.find_previous_sibling("p") if context is not None else None
-        preceding_instruction = (
-            generic_label
-            and previous is not None
-            and bool(re.search(r"\bregister\b", previous.get_text(" "), re.I))
-            and bool(re.search(r"\blink below\b", previous.get_text(" "), re.I))
-        )
-        if not (explicit_label or registration_path or contextual_link or preceding_instruction):
-            continue
-        try:
-            url = _safe_url(href, base=source_url)
-        except ValueError:
-            continue
-        score = 2 * int(explicit_label or contextual_link) + int(registration_path)
-        candidates.append((score, str(url), url))
-    # Some organizers put an explicit registration URL in plain text instead of an anchor.
-    for match in re.finditer(
-        r"\b(?:register|registration|rsvp|sign[ -]?up)\b[^.!?\n]{0,60}(https?://\S+)",
-        description,
-        re.IGNORECASE,
-    ):
-        try:
-            url = _safe_url(match.group(1).rstrip(".,;)"))
-        except ValueError:
-            continue
-        candidates.append((1, str(url), url))
-    return (
-        max(candidates, key=lambda candidate: (candidate[0], candidate[1]))[2]
-        if candidates
-        else None
-    )
+        if isinstance(href, str) and _REGISTRATION.search(_text(str(anchor))):
+            try:
+                return _safe_url(href, base=source_url)
+            except ValueError:
+                continue
+    return None
 
 
 def _price(fee: str, tags: list[str], description: str) -> tuple[PriceStatus, str | None]:
-    # A published fee decides, even when it only points to a registration page.
     status, details = cost_price(fee)
     if status != "unknown" or details:
         return status, details
@@ -270,7 +184,7 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
     source_url = _safe_url(item.findtext("link", ""))
     html = item.findtext("description", "")
     prefix, sections = _sections(html)
-    starts_at, ends_at, start_date, end_date = _event_time(sections.get("Event time", ""))
+    starts_at, ends_at = _event_time(sections.get("Event time", ""))
     description = _description(prefix, sections)
     soup = BeautifulSoup(html, "html.parser")
     tags = _labels(soup, "/event/listings/")
@@ -278,17 +192,12 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
     venue = _leading_text(sections.get("Location", "")) or None
     price_status, price_details = _price(_leading_text(sections.get("Fee", "")), tags, description)
     updated_values = _time_values(sections.get("Source updated", ""))
-    if len(updated_values) > 1:
-        raise ValueError("Multiple Source updated timestamps are ambiguous")
     source_updated_at = _aware_time(updated_values[0]) if updated_values else None
     content = EventContent(
         title=title,
         description=description,
         starts_at=starts_at,
         ends_at=ends_at,
-        all_day=start_date is not None,
-        start_date=start_date,
-        end_date=end_date,
         venue=venue,
         location_kind=location_kind(venue),
         region="gt",
@@ -297,15 +206,12 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
         audience=audience,
         tags=tags,
         source_url=source_url,
-        registration_url=_registration_url(soup, str(source_url), description),
+        registration_url=_registration_url(soup, str(source_url)),
     )
     return ParsedEvent(external_id, content, source_updated_at)
 
 
 def parse_feed(xml: bytes) -> SourceCollection:
-    """Every valid record; a bad record becomes an issue, and invalid XML fails the feed."""
-    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", xml, re.I) or b"\x00" in xml:
-        raise ValueError("RSS DTD/entity declarations and null bytes are not supported")
     try:
         root = ElementTree.fromstring(xml)
     except ElementTree.ParseError as exc:
@@ -317,7 +223,5 @@ def parse_feed(xml: bytes) -> SourceCollection:
     for item in items:
         external_id = (item.findtext("guid") or "").strip()
         with result.issue_if_fails(external_id or None):
-            if not external_id:
-                raise ValueError("Missing stable RSS GUID")
             result.events.append(_parse_item(item, external_id))
     return result

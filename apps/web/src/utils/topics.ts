@@ -32,7 +32,6 @@ export interface Topic {
   color: string
 }
 
-// Soft tints keep the page neutral; related topics share one.
 const tint = {
   rose: '#f2a7b8',
   amber: '#f2c46d',
@@ -44,7 +43,6 @@ const tint = {
   stone: '#cdc6ba',
 }
 
-// The categories enrichment assigns (the API's Topic values), in the order Discover lists them.
 export const topics: Record<string, Topic> = {
   music: { label: 'Music', icon: Music, color: tint.indigo },
   theater: { label: 'Theater', icon: Drama, color: tint.rose },
@@ -73,7 +71,6 @@ export const topics: Record<string, Topic> = {
 
 const general: Topic = { label: 'Event', icon: CalendarDays, color: tint.stone }
 
-/** How an event looks in lists: its first topic. */
 export function topicOf(event: { topics: string[] }): Topic {
   return topics[event.topics[0] ?? ''] ?? general
 }

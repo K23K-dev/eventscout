@@ -1,5 +1,3 @@
-"""Match occurrence evidence without collapsing recurring sessions or reschedules."""
-
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -8,7 +6,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 from app.ingestion.records import ParsedEvent
-from app.storage.models import EventContent
+from app.models import EventContent
 
 
 @dataclass(frozen=True)
@@ -40,45 +38,10 @@ class EventGroup:
     authority: str
     primary: Observation | None = None
     merge_ids: tuple[UUID, ...] = ()
-    conflict: bool = False
 
 
 def _label(value: str) -> str:
     return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold()))
-
-
-# So "117 N Park Sq" and "117 North Park Square" name the same place.
-_STREET_WORDS = {
-    "n": "north",
-    "s": "south",
-    "e": "east",
-    "w": "west",
-    "ne": "northeast",
-    "nw": "northwest",
-    "se": "southeast",
-    "sw": "southwest",
-    "st": "street",
-    "ave": "avenue",
-    "rd": "road",
-    "dr": "drive",
-    "blvd": "boulevard",
-    "pkwy": "parkway",
-    "ct": "court",
-    "ln": "lane",
-    "sq": "square",
-    "pl": "place",
-    "hwy": "highway",
-    "cir": "circle",
-}
-
-
-def _address(venue: str) -> str | None:
-    """The venue's street address, if one of its comma-separated parts starts with a number."""
-    for part in venue.split(","):
-        words = _label(part).split()
-        if len(words) >= 2 and re.fullmatch(r"\d+[a-z]?", words[0]):
-            return " ".join(_STREET_WORDS.get(word, word) for word in words)
-    return None
 
 
 def _url(value: str) -> str:
@@ -122,16 +85,12 @@ def _keys(
     if content.venue and content.location_kind == "in_person":
         keys.add(("publisher-title-venue", publisher, title, when, _label(content.venue)))
         venue = _label(content.venue.split(",", 1)[0])
-        # One title, time and place is one event; venue names under three words are too vague.
         if len(venue.split()) >= 3:
             keys.add(("title-venue", title, when, venue))
-        if address := _address(content.venue):
-            keys.add(("title-address", title, when, address))
     return keys
 
 
 def group_events(observations: list[Observation], catalog: list[CatalogRecord]) -> list[EventGroup]:
-    """Replace old evidence with current observations, then group conservative exact keys."""
     existing = {(row.source, row.external_id): row for row in catalog}
     current = {(item.source, item.event.external_id): item for item in observations}
     authorities: dict[UUID, tuple[int, str]] = {}
@@ -203,7 +162,6 @@ def group_events(observations: list[Observation], catalog: list[CatalogRecord]) 
     seen: dict[tuple[str, ...], int] = {}
     for index, item in enumerate(nodes):
         event_id = known[index]
-        # Stale secondary dates remain provenance, not evidence for another occurrence.
         if not matchable[index] or (
             event_id is not None and _when(item.event.content) != canonical_times[event_id]
         ):
@@ -217,10 +175,9 @@ def group_events(observations: list[Observation], catalog: list[CatalogRecord]) 
                 join(index, seen[key])
             seen[key] = index
 
-    components: list[tuple[set[int], bool]] = []
+    components: list[set[int]] = []
     for indices in members.values():
         event_ids = {value for i in indices if (value := known[i]) is not None}
-        # Judge the whole component, so an ambiguous bridge cannot win by input order.
         conflict = len(event_ids) > 1 and bool(event_ids & moved)
         sessions: dict[tuple[str, str], set[UUID | int]] = {}
         for i in indices:
@@ -232,12 +189,12 @@ def group_events(observations: list[Observation], catalog: list[CatalogRecord]) 
             established: dict[UUID | int, set[int]] = {}
             for i in indices:
                 established.setdefault(known[i] or i, set()).add(i)
-            components.extend((group, True) for group in established.values())
+            components.extend(established.values())
         else:
-            components.append((indices, False))
+            components.append(indices)
 
     results = []
-    for indices, conflict in components:
+    for indices in components:
         incoming = sorted(
             (nodes[i] for i in indices if (nodes[i].source, nodes[i].event.external_id) in current),
             key=lambda item: (item.priority, item.source, item.event.external_id),
@@ -262,7 +219,6 @@ def group_events(observations: list[Observation], catalog: list[CatalogRecord]) 
                 authority=authority,
                 primary=best if (best.source, best.event.external_id) in current else None,
                 merge_ids=tuple(sorted(event_ids - {winner}, key=str)),
-                conflict=conflict,
             )
         )
     return results

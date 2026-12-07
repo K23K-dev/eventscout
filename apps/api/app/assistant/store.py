@@ -1,5 +1,3 @@
-"""Conversations and their turns; every query is scoped to the owner."""
-
 from typing import Any
 from uuid import UUID
 
@@ -12,7 +10,7 @@ from app.assistant.intent import SearchState
 
 
 class TurnInProgress(Exception):
-    """Another turn in the conversation is still being answered."""
+    pass
 
 
 class ConversationStore:
@@ -62,7 +60,6 @@ class ConversationStore:
         return cursor.rowcount > 0
 
     async def previous(self, conversation_id: UUID) -> SearchState | None:
-        """The search in force after the latest answered turn, which follow-ups build on."""
         cursor = await self._connection.execute(
             """SELECT search FROM eventscout.turns
                WHERE conversation_id = %s AND status = 'done'
@@ -73,7 +70,6 @@ class ConversationStore:
         return SearchState.model_validate(row["search"]) if row and row["search"] else None
 
     async def start_turn(self, conversation_id: UUID, message: str) -> UUID:
-        """Record a running turn; abandoned turns older than two minutes stop blocking."""
         try:
             async with self._connection.transaction():
                 await self._connection.execute(

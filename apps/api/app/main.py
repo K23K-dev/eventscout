@@ -1,5 +1,3 @@
-"""Application entry point; startup requires no external services."""
-
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 

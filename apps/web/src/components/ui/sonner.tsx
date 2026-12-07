@@ -7,7 +7,6 @@ import {
 } from "lucide-react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
-// EventScout is always dark, so the toasts are too.
 const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner

@@ -13,7 +13,6 @@ const priceTags: Partial<Record<Event['price_status'], string>> = {
   conditional: 'Varies',
 }
 
-// Badges sitting on a picture get a solid backing so they stay readable.
 const onPicture = 'border-transparent bg-background/85 backdrop-blur'
 
 function PriceBadge({ event, className }: { event: Event; className?: string }) {
@@ -34,7 +33,6 @@ function PriceBadge({ event, className }: { event: Event; className?: string }) 
   )
 }
 
-/** A category as a tinted icon with its name. */
 export function TopicBadge({ topic, className }: { topic: Topic; className?: string }) {
   return (
     <Badge variant="outline" className={cn('gap-1 font-normal text-muted-foreground', className)}>
@@ -44,7 +42,6 @@ export function TopicBadge({ topic, className }: { topic: Topic; className?: str
   )
 }
 
-/** The calendar's picture of the event, or a cover in its topic's color when there's none. */
 export function Cover({
   event,
   className,
@@ -93,7 +90,6 @@ function Venue({ event }: { event: Event }) {
   )
 }
 
-/** A picture card in an event grid; the whole card opens the event. */
 export function EventTile({ event, backTo }: { event: Event; backTo: string }) {
   const [now] = useState(Date.now)
   return (
@@ -124,7 +120,6 @@ export function EventTile({ event, backTo }: { event: Event; backTo: string }) {
   )
 }
 
-/** A compact event card for chat answers, numbered to match the reply's citations. */
 export function EventCard({
   event,
   backTo,

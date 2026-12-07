@@ -1,5 +1,3 @@
-"""Verified calendar configurations and their collection adapters."""
-
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,9 +7,8 @@ from typing import Protocol
 import httpx
 from pydantic import HttpUrl
 
-from app.ingestion import (
+from app.ingestion.adapters import (
     carbonhouse,
-    chambermaster,
     communico,
     gatech,
     localist,
@@ -21,7 +18,7 @@ from app.ingestion import (
     trumba,
 )
 from app.ingestion.records import SourceCollection
-from app.storage.models import SourceInput
+from app.models import SourceInput
 
 
 class Collector(Protocol):
@@ -144,28 +141,6 @@ SOURCES = {
                         "rabun gap",
                     }
                 ),
-            ),
-        ),
-        _source(
-            "dekalb-chamber",
-            "DeKalb Chamber",
-            "DeKalb Chamber Events",
-            "https://business.dekalbchamber.org/events/calendar",
-            partial(
-                chambermaster.collect,
-                calendar_url="https://business.dekalbchamber.org/events/calendar",
-                publisher="DeKalb Chamber",
-            ),
-        ),
-        _source(
-            "greater-perimeter-chamber",
-            "Greater Perimeter Chamber",
-            "Greater Perimeter Chamber Events",
-            "https://business.greaterperimeterchamber.com/events/calendar",
-            partial(
-                chambermaster.collect,
-                calendar_url="https://business.greaterperimeterchamber.com/events/calendar",
-                publisher="Greater Perimeter Chamber",
             ),
         ),
         _source(

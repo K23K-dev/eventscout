@@ -59,7 +59,6 @@ export function Ask() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const session = useSession()
-  // Each account's chats are cached apart; undefined for guests and while sign-in restores.
   const account = session?.user.id
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState<Pending | null>(null)
@@ -76,7 +75,6 @@ export function Ask() {
     queryKey: ['conversation', account, conversationId],
     queryFn: ({ signal }) => fetchConversation(conversationId!, signal),
     enabled: !!account && !!conversationId,
-    // After a refresh mid-answer the server keeps writing; check back until it's saved.
     refetchInterval: query =>
       !streaming && query.state.data?.turns.some(turn => turn.status === 'running') ? 2000 : false,
   })
@@ -162,7 +160,6 @@ export function Ask() {
     void send(draft)
   }
 
-  // Chatting needs a Google sign-in; browsing stays open to everyone.
   if (session === null) {
     return (
       <main
@@ -414,7 +411,6 @@ export function Ask() {
             )}
           </ol>
 
-          {/* The thread fades out behind the message box instead of showing around it. */}
           <div className="sticky bottom-0 z-20 -mx-2 mt-auto bg-linear-to-t from-background from-70% px-2 pt-6 pb-4">
             <form
               onSubmit={submit}
@@ -446,7 +442,6 @@ export function Ask() {
               </Button>
             </form>
           </div>
-          {/* Scrolling here leaves the newest message just above the message box. */}
           <div ref={endRef} />
         </div>
       </section>

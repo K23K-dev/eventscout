@@ -1,5 +1,3 @@
-"""LangGraph pipeline: parse, retrieve, explain, validate. Event facts come only from Postgres."""
-
 import json
 import logging
 import re
@@ -16,10 +14,10 @@ from psycopg import AsyncConnection
 from pydantic import BaseModel, Field
 
 from app.assistant.intent import SearchIntent, SearchState, apply_intent, parse_intent
+from app.assistant.retrieval import search_events
 from app.events.models import EventResponse
 from app.events.repository import EventRepository
-from app.search.retrieval import search_events
-from app.storage.models import ATLANTA
+from app.models import ATLANTA
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +203,6 @@ async def run_turn(
     today: date,
     previous: SearchState | None,
 ) -> AsyncIterator[tuple[str, Turn]]:
-    """Yield each step's name with the turn so far, so callers can report progress."""
     turn: Turn = {"message": message, "today": today, "previous": previous}
     async for update in graph.astream(turn, stream_mode="updates"):
         for node, changes in update.items():
@@ -235,7 +232,6 @@ async def draft_reply(
     broader: str | None = None,
     problem: str | None = None,
 ) -> Draft:
-    """Ask the model to explain the candidates; facts come only from the listings."""
     context: dict[str, Any] = {
         "search": _describe_search(search),
         "broader_search": broader,

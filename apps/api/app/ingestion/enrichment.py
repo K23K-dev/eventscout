@@ -1,5 +1,3 @@
-"""Summarize and tag each event version once, describing only the activity itself."""
-
 import asyncio
 import json
 import logging
@@ -11,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.database import connect_database
 from app.events.models import Topic
-from app.indexing.worker import requeue
+from app.ingestion.indexing import requeue
 from app.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -46,7 +44,6 @@ class EnrichReport:
 
 
 async def run_enrichment(settings: Settings, *, limit: int = 500) -> EnrichReport:
-    """Enrich up to `limit` unsummarized events, soonest first; a provider error ends the run."""
     assert settings.openai_api_key is not None
     report = EnrichReport()
     async with (
@@ -106,7 +103,6 @@ async def run_enrichment(settings: Settings, *, limit: int = 500) -> EnrichRepor
                 await requeue(connection, [hash_ for hash_, _ in done])
                 logger.info("Enriched %s of %s events", report.enriched, len(rows))
             if failure := next((r for r in results if isinstance(r, Exception)), None):
-                # An outage would fail every call; stop and let the next run retry.
                 report.errors.append(f"{type(failure).__name__}: {failure}"[:500])
                 break
     return report

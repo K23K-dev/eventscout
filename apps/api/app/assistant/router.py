@@ -1,5 +1,3 @@
-"""Chat endpoints: stream each turn's progress and answer, and keep each owner's history."""
-
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, AsyncIterable, Coroutine
@@ -17,6 +15,7 @@ from pinecone import AsyncPinecone
 from psycopg import AsyncConnection
 from psycopg import Error as DatabaseError
 
+from app.assistant.auth import InvalidToken, KeysUnavailable, TokenVerifier
 from app.assistant.graph import MAX_CARDS, Services, Turn, build_graph, run_turn, turn_result
 from app.assistant.intent import SearchState
 from app.assistant.models import (
@@ -27,11 +26,10 @@ from app.assistant.models import (
     TurnView,
 )
 from app.assistant.store import ConversationStore, TurnInProgress
-from app.auth import InvalidToken, KeysUnavailable, TokenVerifier
 from app.database import connect_database
 from app.events.repository import EventRepository
+from app.models import ATLANTA
 from app.settings import Settings
-from app.storage.models import ATLANTA
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +37,9 @@ _FAILED = "Something went wrong answering that. Please try again."
 
 
 class AnswerTasks:
-    """Answers run to completion in the background, even after their request ends."""
-
     def __init__(self) -> None:
         self._tasks: set[asyncio.Task[None]] = set()
-        self.writing = asyncio.Semaphore(2)  # Answers this server writes at once.
+        self.writing = asyncio.Semaphore(2)
 
     def spawn(self, work: Coroutine[Any, Any, None]) -> None:
         task = asyncio.create_task(work)
@@ -66,14 +62,12 @@ class StartedTurn:
 
 def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter:
     router = APIRouter(prefix="/api")
-    # A Supabase access token from Google sign-in.
     bearer = HTTPBearer(auto_error=False)
     verifier = TokenVerifier(settings.supabase_url) if settings.supabase_url else None
 
     async def current_owner(
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ) -> UUID:
-        """The signed-in account, whose ID owns its conversations."""
         challenge = {"WWW-Authenticate": "Bearer"}
         if credentials is None:
             raise HTTPException(
@@ -107,7 +101,6 @@ def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter
     Connection = Annotated[AsyncConnection[dict[str, Any]], Depends(database)]
 
     async def start_turn(request: TurnRequest, owner: Owner, connection: Connection) -> StartedTurn:
-        """Everything that can fail with a status code, before streaming begins."""
         store = ConversationStore(connection, owner)
         if settings.missing("openai_api_key", "pinecone_api_key"):
             raise HTTPException(status_code=503, detail="AI search isn't configured.")
@@ -129,9 +122,8 @@ def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter
     async def write_answer(
         started: StartedTurn, events: asyncio.Queue[ServerSentEvent | None]
     ) -> None:
-        """Answer and save the turn even if the client leaves; the stream only relays events."""
         today = datetime.now(ATLANTA).date()
-        assert settings.openai_api_key and settings.pinecone_api_key  # start_turn checked them
+        assert settings.openai_api_key and settings.pinecone_api_key
         try:
             async with connect_database(settings) as connection:
                 store = ConversationStore(connection, started.owner)
@@ -182,7 +174,6 @@ def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter
                 events.put_nowait(ServerSentEvent(event="answer", data=answer))
                 events.put_nowait(ServerSentEvent(event="done", data={}))
         except Exception:
-            # Without a database the turn can't be saved; it expires after two minutes.
             logger.exception("Chat turn failed before it could be saved")
             events.put_nowait(ServerSentEvent(event="error", data={"message": _FAILED}))
         finally:
@@ -192,7 +183,6 @@ def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter
     async def ask(
         started: Annotated[StartedTurn, Depends(start_turn)],
     ) -> AsyncIterable[ServerSentEvent]:
-        """Stream one answer as Server-Sent Events: turn, status, results, then answer or error."""
         ids = {"conversation_id": started.conversation_id, "turn_id": started.turn_id}
         yield ServerSentEvent(event="turn", data=ids)
         yield ServerSentEvent(event="status", data={"stage": "understanding"})
@@ -203,7 +193,6 @@ def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter
 
     @router.get("/conversations")
     async def list_conversations(owner: Owner, connection: Connection) -> list[ConversationSummary]:
-        """The owner's 50 most recently active conversations."""
         rows = await ConversationStore(connection, owner).conversations()
         return [ConversationSummary.model_validate(row) for row in rows]
 
@@ -211,7 +200,6 @@ def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter
     async def get_conversation(
         conversation_id: UUID, owner: Owner, connection: Connection
     ) -> ConversationDetail:
-        """A conversation's turns with the events each one showed."""
         store = ConversationStore(connection, owner)
         conversation = await store.conversation(conversation_id)
         if conversation is None:
@@ -238,7 +226,6 @@ def create_assistant_router(settings: Settings, tasks: AnswerTasks) -> APIRouter
     async def delete_conversation(
         conversation_id: UUID, owner: Owner, connection: Connection
     ) -> None:
-        """Delete a conversation and all of its turns."""
         if not await ConversationStore(connection, owner).delete(conversation_id):
             raise HTTPException(status_code=404, detail="Conversation not found.")
 

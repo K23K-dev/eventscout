@@ -1,5 +1,3 @@
-"""Fuse keyword and vector rankings, then keep only events Postgres still lists."""
-
 import asyncio
 import logging
 import re
@@ -12,8 +10,8 @@ from pinecone import AsyncIndex, DenseVectorQuery, PineconeError
 
 from app.events.models import EventFilters, EventResponse
 from app.events.repository import EventRepository
-from app.indexing.worker import EMBEDDING_MODEL, NAMESPACE
-from app.storage.models import ATLANTA
+from app.ingestion.indexing import EMBEDDING_MODEL, NAMESPACE
+from app.models import ATLANTA
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +24,6 @@ _DATES = re.compile(
 
 
 def fuse(*rankings: list[UUID], k: int = RRF_K) -> list[UUID]:
-    """Reciprocal rank fusion: each ranking adds 1 / (k + rank) to an event's score."""
     scores: dict[UUID, float] = {}
     for ranking in rankings:
         for rank, event_id in enumerate(ranking, start=1):
@@ -35,7 +32,6 @@ def fuse(*rankings: list[UUID], k: int = RRF_K) -> list[UUID]:
 
 
 def vector_filter(filters: EventFilters) -> dict[str, Any]:
-    """A loose superset of the structured filters; Postgres applies the exact ones."""
     start = datetime.combine(filters.date_from, time.min, ATLANTA)
     end = datetime.combine(filters.end_date, time.min, ATLANTA)
     clauses: dict[str, Any] = {
@@ -50,11 +46,9 @@ def vector_filter(filters: EventFilters) -> dict[str, Any]:
 
 
 def distinct(events: list[EventResponse]) -> list[EventResponse]:
-    """Keep the best-ranked of repeated listings: one title at one time or one venue."""
     seen: set[tuple[str, object]] = set()
     kept: list[EventResponse] = []
     for event in events:
-        # Sessions of a series often put their date in the title.
         title = " ".join(_DATES.sub(" ", _words(event.title)).split())
         start = event.start_date if event.all_day else event.starts_at
         venue = _words((event.venue or "").split(",", 1)[0])
@@ -80,10 +74,8 @@ async def search_events(
     limit: int = 5,
     depth: int = 30,
 ) -> list[EventResponse]:
-    """Rank by keywords and by meaning, fuse, and drop anything that fails a filter."""
     text = (query if keywords is None else keywords).strip()
     keyword_ids, vector_ids = await asyncio.gather(
-        # With a query but no keywords, a keyword ranking would only add date order.
         _keyword_ranking(repository, text, filters, depth)
         if text or not query.strip()
         else _no_ranking(),

@@ -31,7 +31,6 @@ jobs:
           version: '0.8.17'
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
-      # Imports, then summarizes and indexes; a failed stage doesn't stop the next one.
       - name: Refresh events
         run: uv run --locked --no-dev python -m app.ingestion | tee report.json
         env:

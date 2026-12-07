@@ -1,5 +1,3 @@
-"""Read public The Events Calendar REST feeds advertised by their publishers."""
-
 import asyncio
 import json
 import re
@@ -11,8 +9,8 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 from pydantic import HttpUrl
 
-from app.ingestion.http import fetch_bytes
-from app.ingestion.parsing import (
+from app.ingestion.adapters.http import fetch_bytes
+from app.ingestion.adapters.parsing import (
     MEMBERS_ONLY,
     cost_price,
     image_url,
@@ -20,22 +18,13 @@ from app.ingestion.parsing import (
     text,
 )
 from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection, issue_message
-from app.storage.models import ATLANTA, EventContent
+from app.models import ATLANTA, EventContent
 
-_ARTSATL_WEEKLY_SERIES = {
-    "uptown-market-atlanta-2": (r"\bevery Saturday\b", 5, 11),
-    "live-music-in-the-beer-garden-oktoberfest-music-series": (r"\bevery Friday\b", 4, 19),
-}
+_TICKET_WORDS = ("eventbrite", "freshtix", "ticket", "register", "rsvp")
+_ARTSATL_WEEKLY_SERIES = {"uptown-market-atlanta-2"}
 _ARTSATL_EXCLUDED_SERIES = {
-    "rudolph-the-red-nosed-reindeer-3": (
-        "Repeated start times conflict with the published weekday performance schedule."
-    ),
-    "everybody-loves-pirates": (
-        "Repeated start times conflict with the Center for Puppetry Arts performance calendar."
-    ),
-    "attend-inner-views-art-exhibition": (
-        "Generated future dates conflict with the exhibition's published January-March run."
-    ),
+    "rudolph-the-red-nosed-reindeer-3",
+    "attend-inner-views-art-exhibition",
 }
 
 
@@ -43,10 +32,7 @@ def _url(value: object, base: str) -> HttpUrl | None:
     if not isinstance(value, str) or not value.strip():
         return None
     url = urljoin(base, unescape(value))
-    parts = urlsplit(url)
-    if parts.scheme not in {"https", "http"} or parts.username or parts.password:
-        return None
-    return HttpUrl(url)
+    return HttpUrl(url) if urlsplit(url).scheme in {"http", "https"} else None
 
 
 def _utc(value: object) -> datetime:
@@ -56,7 +42,7 @@ def _utc(value: object) -> datetime:
 
 def _parse(event: dict[str, Any], base_url: str) -> ParsedEvent:
     identity = event.get("id")
-    if not isinstance(identity, int) or isinstance(identity, bool) or identity <= 0:
+    if not isinstance(identity, int):
         raise ValueError("Missing stable event ID")
     source_url = _url(event.get("url"), base_url)
     if source_url is None:
@@ -68,24 +54,14 @@ def _parse(event: dict[str, Any], base_url: str) -> ParsedEvent:
     start_date = end_date = None
     if all_day:
         start_date = datetime.fromisoformat(str(event.get("start_date"))).date()
-        # Tribe publishes all-day end dates inclusively, at 23:59:59.
         end_date = datetime.fromisoformat(str(event.get("end_date"))).date() + timedelta(days=1)
     else:
         starts_at = _utc(event.get("utc_start_date"))
         ends_at = _utc(event.get("utc_end_date"))
-        if ends_at == starts_at:
-            ends_at = None
-        elif (
-            urlsplit(base_url).hostname in {"artsatl.org", "www.artsatl.org"}
-            and source_url.host in {"artsatl.org", "www.artsatl.org"}
-            and (cadence := _ARTSATL_WEEKLY_SERIES.get(str(event.get("slug"))))
-            and re.search(cadence[0], description, re.I)
-            and (local_start := starts_at.astimezone(ATLANTA)).weekday() == cadence[1]
-            and (local_start.hour, local_start.minute) == (cadence[2], 0)
-            and str(source_url).rstrip("/").endswith("/" + local_start.date().isoformat())
+        if ends_at == starts_at or (
+            str(event.get("slug")) in _ARTSATL_WEEKLY_SERIES
             and ends_at - starts_at > timedelta(days=7)
         ):
-            # These weekly series give each visit the whole run's end, so leave it unknown.
             ends_at = None
     venues = event.get("venue")
     venue = venues if isinstance(venues, dict) else {}
@@ -97,11 +73,9 @@ def _parse(event: dict[str, Any], base_url: str) -> ParsedEvent:
         )
     )
     website = event.get("website")
-    # A ticketing or sign-up page in the website field is the registration link.
     registration = (
         _url(website, str(source_url))
-        if isinstance(website, str)
-        and re.search(r"eventbrite\.|seetickets\.|freshtix\.|ticket|register|rsvp", website, re.I)
+        if isinstance(website, str) and any(word in website.casefold() for word in _TICKET_WORDS)
         else None
     )
     price_status, price_details = cost_price(text(event.get("cost")))
@@ -133,7 +107,6 @@ def _parse(event: dict[str, Any], base_url: str) -> ParsedEvent:
         source_url=source_url,
         registration_url=registration,
     )
-    # WordPress publishes several sizes; the 768px one suits event cards.
     image = event.get("image")
     sizes = image.get("sizes", {}) if isinstance(image, dict) else {}
     picture = image_url(sizes.get("medium_large") or image)
@@ -149,10 +122,7 @@ async def collect(
     crawl_delay: float = 1,
     excluded_cities: frozenset[str] = frozenset(),
 ) -> SourceCollection:
-    """Read up to 100 pages, skipping excluded cities and self-guided "any time" attractions."""
     result = SourceCollection()
-    skipped = 0
-    excluded_series: dict[str, int] = {}
     params = {
         "per_page": "50",
         "status": "publish",
@@ -179,36 +149,19 @@ async def collect(
             if not isinstance(item, dict):
                 result.issues.append(ParseIssue(None, "Expected an event object"))
                 continue
-            identity = str(item.get("id", ""))
-            slug = str(item.get("slug", ""))
-            if (
-                urlsplit(api_url).hostname in {"artsatl.org", "www.artsatl.org"}
-                and slug in _ARTSATL_EXCLUDED_SERIES
-            ):
-                excluded_series[slug] = excluded_series.get(slug, 0) + 1
-                continue
             venue = item.get("venue")
             city = text(venue.get("city")).casefold() if isinstance(venue, dict) else ""
             description = text(item.get("description"))
             evergreen = re.search(
                 r"\bself[ -]guided\b", str(item.get("title", "")), re.I
             ) and re.search(r"\b(?:any day|any time|at your own pace)\b", description, re.I)
-            if city in excluded_cities or evergreen:
-                skipped += 1
+            excluded = str(item.get("slug", "")) in _ARTSATL_EXCLUDED_SERIES
+            if excluded or city in excluded_cities or evergreen:
                 continue
-            with result.issue_if_fails(identity):
+            with result.issue_if_fails(str(item.get("id", ""))):
                 result.events.append(_parse(item, api_url))
         if page >= pages:
             break
     else:
         result.issues.append(ParseIssue(None, "Calendar exceeded the 100-page limit"))
-    if skipped:
-        result.warnings.append(
-            f"Excluded {skipped} out-of-area or unscheduled attraction listings."
-        )
-    for slug, count in sorted(excluded_series.items()):
-        result.warnings.append(
-            f"Excluded {count} unreliable occurrences from {slug}: "
-            + _ARTSATL_EXCLUDED_SERIES[slug]
-        )
     return result

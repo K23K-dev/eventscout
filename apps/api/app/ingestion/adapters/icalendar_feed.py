@@ -1,5 +1,3 @@
-"""Read individually expanded events from deliberately published iCalendar feeds."""
-
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 
@@ -46,5 +44,7 @@ def parse_calendar_events(
     result = SourceCollection(records_seen=len(components))
     for part in components:
         with result.issue_if_fails(str(part.get("UID", "")) or None):
+            if any(key in part for key in ("RRULE", "RDATE", "EXDATE", "RECURRENCE-ID")):
+                raise ValueError("Unexpanded calendar recurrence is unsupported")
             result.events.append(parse_event(part))
     return result

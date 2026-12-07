@@ -1,5 +1,3 @@
-"""Keep the Pinecone index in step with the catalog by draining its job queue."""
-
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -13,8 +11,8 @@ from pinecone import AsyncIndex, AsyncPinecone, PineconeError
 from psycopg import AsyncConnection, sql
 
 from app.database import connect_database
+from app.models import EventContent
 from app.settings import Settings
-from app.storage.models import EventContent
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +37,6 @@ class IndexReport:
 def embedding_text(
     content: EventContent, summary: str | None = None, topics: Sequence[str] = ()
 ) -> str:
-    """Describe what an event is about; dates, prices, and formats are filtered instead."""
     lines = [content.title]
     if summary:
         lines.append(f"Summary: {summary}")
@@ -57,7 +54,6 @@ def embedding_text(
 
 
 def event_bounds(content: EventContent) -> tuple[datetime, datetime] | None:
-    """When an occurrence starts and stops being listed; all-day end dates are exclusive."""
     if content.start_date is not None:
         zone = ZoneInfo(content.timezone)
         return (
@@ -72,7 +68,6 @@ def event_bounds(content: EventContent) -> tuple[datetime, datetime] | None:
 
 
 def vector_metadata(content: EventContent, bounds: tuple[datetime, datetime]) -> dict[str, Any]:
-    """Coarse filters for dense search; Postgres rechecks every hard filter afterwards."""
     return {
         "starts_at": int(bounds[0].timestamp()),
         "ends_at": int(bounds[1].timestamp()),
@@ -85,7 +80,6 @@ def vector_metadata(content: EventContent, bounds: tuple[datetime, datetime]) ->
 async def requeue(
     connection: AsyncConnection[dict[str, Any]], content_hashes: list[str] | None = None
 ) -> None:
-    """Queue events' current versions again, all or those with the given content hashes."""
     await connection.execute(
         """UPDATE eventscout.index_jobs j SET
                status = 'pending', attempts = 0, available_at = clock_timestamp(),
@@ -99,7 +93,6 @@ async def requeue(
 
 
 async def run_indexing(settings: Settings, *, reindex: bool = False) -> IndexReport:
-    """Embed, remove or skip queued events; with `reindex`, every event is queued again first."""
     assert settings.openai_api_key is not None and settings.pinecone_api_key is not None
     async with (
         connect_database(settings) as connection,
@@ -127,7 +120,6 @@ async def _drain(
 ) -> IndexReport:
     report = IndexReport()
     processed = 0
-    # A crashed run leaves its claimed batch in processing; return it after a grace period.
     await connection.execute(
         """UPDATE eventscout.index_jobs SET status = 'pending', locked_at = NULL
            WHERE status = 'processing' AND locked_at < clock_timestamp() - interval '15 minutes'"""
@@ -153,10 +145,9 @@ async def _drain(
             error = f"{type(exc).__name__}: {exc}"[:500]
             report.errors.append(error)
             await _retry_later(connection, [job["id"] for job in jobs], error)
-            break  # A provider outage would fail every batch; the next run retries.
+            break
         if processed % 1000 < len(jobs):
             logger.info("Processed %s index jobs", processed)
-    # Events leave the catalog once they end, without a content change to queue a job.
     try:
         response = await index.documents.delete(
             namespace=NAMESPACE, filter={"ends_at": {"$lte": int(datetime.now(UTC).timestamp())}}
@@ -191,12 +182,11 @@ async def _apply(
     for job in jobs:
         event = events[job["event_id"]]
         if event["content_version"] != job["content_version"]:
-            continue  # The newer version has its own job.
+            continue
         content = EventContent.model_validate(
             {name: event[name] for name in EventContent.model_fields}
         )
         bounds = event_bounds(content)
-        # Cancelled, merged, and ended events leave the index.
         if (
             job["operation"] == "delete"
             or event["merged_into"] is not None
@@ -237,7 +227,6 @@ async def _apply(
 async def _retry_later(
     connection: AsyncConnection[dict[str, Any]], job_ids: list[UUID], error: str
 ) -> None:
-    """Back off exponentially; a job that keeps failing is parked as failed for inspection."""
     await connection.execute(
         """UPDATE eventscout.index_jobs SET
                attempts = attempts + 1,

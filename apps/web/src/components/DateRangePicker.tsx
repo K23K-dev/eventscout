@@ -7,12 +7,10 @@ import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
-// The catalog's dates are plain calendar days; the calendar works in local Date objects.
 const toDate = (day: string) => new Date(`${day}T00:00:00`)
 const toDay = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 
-/** Pick one day or a span up to 90 days; `end` is inclusive here and exclusive in what it applies. */
 export function DateRangePicker({
   start,
   end,
@@ -27,7 +25,6 @@ export function DateRangePicker({
   const [open, setOpen] = useState(false)
   const [range, setRange] = useState<DateRange | undefined>()
   const from = range?.from
-  // A single click picks one day.
   const to = range?.to ?? from
   const tooLong = !!(from && to && toDay(to) > addDays(toDay(from), 89))
 

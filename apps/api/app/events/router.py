@@ -1,5 +1,3 @@
-"""Public catalog endpoints; database access stays lazy and read-only."""
-
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
@@ -21,7 +19,7 @@ def create_events_router(settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api/events")
 
     async def repository() -> AsyncGenerator[EventRepository]:
-        if settings.database_url is None or not settings.database_url.get_secret_value().strip():
+        if settings.missing("database_url"):
             raise HTTPException(status_code=503, detail="The event catalog is unavailable.")
         try:
             async with (
@@ -45,14 +43,12 @@ def create_events_router(settings: Settings) -> APIRouter:
         filters: Annotated[EventFilters, Query()],
         catalog: Annotated[EventRepository, Depends(repository)],
     ) -> EventPage:
-        """Search scheduled events overlapping an Atlanta calendar-date window."""
         return await catalog.search(filters)
 
     @router.get("/{event_id}")
     async def get_event(
         event_id: UUID, catalog: Annotated[EventRepository, Depends(repository)]
     ) -> EventResponse:
-        """Get an event with the calendars that list it, including past/cancelled events."""
         event = await catalog.get(event_id)
         if event is None:
             raise HTTPException(status_code=404, detail="Event not found.")

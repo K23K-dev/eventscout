@@ -128,7 +128,6 @@ const chatErrors: Record<number, string> = {
   422: 'Messages can be up to 500 characters.',
 }
 
-/** Chat requests carry the Google sign-in; the API answers 401 without one. */
 async function signedIn(): Promise<Record<string, string>> {
   const token = await accessToken()
   return token ? { Authorization: `Bearer ${token}` } : {}
@@ -148,7 +147,6 @@ export async function deleteConversation(id: string): Promise<void> {
   return request(path, { method: 'DELETE', errors: chatErrors, headers: await signedIn() })
 }
 
-/** Send a chat message and report each Server-Sent Event as it arrives. EventSource can't POST. */
 export async function askEvents(
   body: { message: string; conversation_id?: string },
   onEvent: (event: TurnEvent) => void,

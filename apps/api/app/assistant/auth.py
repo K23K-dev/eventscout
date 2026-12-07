@@ -1,5 +1,3 @@
-"""Google sign-in through Supabase: check the access token the browser sends."""
-
 import asyncio
 from uuid import UUID
 
@@ -7,19 +5,16 @@ import jwt
 
 
 class InvalidToken(Exception):
-    """Garbled, forged, expired, or issued to someone else."""
+    pass
 
 
 class KeysUnavailable(Exception):
-    """The project's public signing keys couldn't be fetched."""
+    pass
 
 
 class TokenVerifier:
-    """Verifies Supabase access tokens against the project's published signing keys."""
-
     def __init__(self, supabase_url: str) -> None:
         self._issuer = f"{supabase_url.rstrip('/')}/auth/v1"
-        # Refetches the keys every 10 minutes; an unknown key ID refetches at most once a minute.
         self._keys = jwt.PyJWKClient(
             f"{self._issuer}/.well-known/jwks.json", lifespan=600, timeout=5, cooldown_duration=60
         )
@@ -27,7 +22,7 @@ class TokenVerifier:
     async def user_id(self, token: str) -> UUID:
         try:
             key = await asyncio.to_thread(self._keys.get_signing_key_from_jwt, token)
-        except (jwt.PyJWKClientConnectionError, ValueError) as exc:  # Unreachable, or not JSON.
+        except (jwt.PyJWKClientConnectionError, ValueError) as exc:
             raise KeysUnavailable from exc
         except jwt.PyJWTError as exc:
             raise InvalidToken from exc
@@ -35,10 +30,10 @@ class TokenVerifier:
             claims = jwt.decode(
                 token,
                 key,
-                algorithms=["ES256"],  # Supabase's signing algorithm; no other is accepted.
+                algorithms=["ES256"],
                 audience="authenticated",
                 issuer=self._issuer,
-                leeway=30,  # Clock drift between Supabase and this server.
+                leeway=30,
                 options={"require": ["exp", "iat", "sub"]},
             )
             if claims.get("is_anonymous"):

@@ -1,5 +1,3 @@
-"""`pnpm ingest`: import the calendars, then summarize and index what changed."""
-
 import argparse
 import asyncio
 import json
@@ -9,19 +7,17 @@ from collections.abc import Coroutine
 from dataclasses import asdict
 from typing import Any
 
-from app.enrichment.worker import run_enrichment
-from app.indexing.worker import run_indexing
+from app.ingestion.enrichment import run_enrichment
+from app.ingestion.indexing import run_indexing
 from app.ingestion.runner import run_import
 from app.ingestion.sources import SOURCES
 from app.settings import Settings
 
 
 def _run[T](runner: asyncio.Runner, name: str, work: Coroutine[Any, Any, T]) -> T | None:
-    """One stage; when it fails, the error is reported and the next stage still runs."""
     try:
         return runner.run(work)
     except Exception as exc:
-        # Only the error type, so connection details stay out of the public workflow log.
         print(f"{name} failed ({type(exc).__name__}). Rerun to resume safely.", file=sys.stderr)
         return None
 
@@ -45,11 +41,9 @@ def main() -> int:
     settings = Settings()
     if settings.missing("database_url"):
         parser.error("set EVENTSCOUT_DATABASE_URL in apps/api/.env")
-    # Without these keys the import still runs; summaries and the search index wait (and fail).
     ai_keys = settings.missing("openai_api_key", "pinecone_api_key")
     if ai_keys:
         print(f"Skipping enrichment and indexing: set {', '.join(ai_keys)}.", file=sys.stderr)
-    # Psycopg's async connections require a selector loop on Windows.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     try:
         with asyncio.Runner(loop_factory=loop_factory) as runner:

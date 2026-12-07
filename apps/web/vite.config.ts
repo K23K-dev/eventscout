@@ -9,7 +9,6 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
-        // Libraries get their own long-cached chunks, so the app's chunk stays small.
         codeSplitting: {
           groups: [
             {

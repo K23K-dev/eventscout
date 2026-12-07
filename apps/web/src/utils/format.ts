@@ -64,12 +64,10 @@ function formatDate(
   }).format(new Date(dateOnly ? `${value}T12:00:00Z` : value))
 }
 
-/** "Oct 3" for one day, "Oct 3 – Nov 1" for a span; both dates are inclusive. */
 export function dateRange(start: string, end: string) {
   return start === end ? formatDate(start) : `${formatDate(start)} – ${formatDate(end)}`
 }
 
-/** When it starts and ends (the end date is exclusive for all-day events). */
 function span(event: Event) {
   const start = event.all_day ? event.start_date : event.starts_at
   const end = event.all_day && event.end_date ? addDays(event.end_date, -1) : event.ends_at
@@ -90,7 +88,6 @@ function clock(value: string) {
   }
 }
 
-/** A compact time of day: "7–9 PM", "10 AM – 2 PM", or "All day". */
 function timeRange(event: Event) {
   if (event.all_day) return 'All day'
   if (!event.starts_at) return 'Time TBA'
@@ -103,7 +100,6 @@ function timeRange(event: Event) {
     : `${start.time} ${start.period} – ${end.time} ${end.period}`
 }
 
-/** When it happens, briefly: "Sat, Oct 4 · 7–9 PM", "Sat, Oct 4 – Sun, Oct 5", or "Until Nov 2". */
 export function whenLabel(event: Event, now: number) {
   const { start, end, multipleDays } = span(event)
   if (!start) return 'Date TBA'
@@ -124,7 +120,6 @@ const stamp = (value: string) =>
     .replace(/[-:]/g, '')
     .replace(/\.\d{3}/, '')
 
-/** Start and end as Google Calendar wants them: dates for all-day events, UTC times otherwise. */
 function calendarDates(event: Event): [string, string] | null {
   if (event.all_day && event.start_date) {
     return [
@@ -133,7 +128,6 @@ function calendarDates(event: Event): [string, string] | null {
     ]
   }
   if (!event.starts_at) return null
-  // Without an end time, block out two hours.
   return [
     stamp(event.starts_at),
     stamp(event.ends_at ?? new Date(Date.parse(event.starts_at) + 7_200_000).toISOString()),

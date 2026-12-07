@@ -1,5 +1,3 @@
-"""Trees Atlanta's public HTML calendar of conservation and volunteering events."""
-
 import re
 from datetime import date, datetime
 from urllib.parse import urljoin, urlsplit
@@ -8,10 +6,10 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl
 
-from app.ingestion.http import fetch_bytes
-from app.ingestion.parsing import local_time, location_kind, months, text
+from app.ingestion.adapters.http import fetch_bytes
+from app.ingestion.adapters.parsing import local_time, location_kind, months, text
 from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
-from app.storage.models import EventContent
+from app.models import EventContent
 
 TREES_URL = "https://www.treesatlanta.org/get-involved/events/"
 
@@ -22,21 +20,18 @@ def _tree_event(card: Tag, month: date) -> ParsedEvent:
         raise ValueError("Missing event URL")
     url = urljoin(TREES_URL, str(anchor["href"]))
     identity = re.search(r"-([a-zA-Z0-9]{18})/?$", urlsplit(url).path)
-    if urlsplit(url).hostname != "www.treesatlanta.org" or identity is None:
+    if identity is None:
         raise ValueError("Unrecognized Trees Atlanta event identity")
     parts = text(card, ".time-place").split("|")
     if len(parts) not in (2, 3):
         raise ValueError("Unrecognized event date and venue")
     date_text, time_text = (part.strip() for part in parts[:2])
     venue = parts[2].strip() if len(parts) == 3 else None
-    times = re.fullmatch(
-        r"(\d{1,2}(?::\d{2})?[ap]m)(?:\s*-\s*(\d{1,2}(?::\d{2})?[ap]m))?", time_text
-    )
-    if times is None:
+    start, _, end = time_text.partition("-")
+    if not any(character.isdigit() for character in start):
         raise ValueError("Missing explicit start time")
-    # The requested month supplies the year that the publisher omits in its cards.
-    begins = local_time(f"{date_text} {month.year} {times[1]}")
-    finishes = local_time(f"{date_text} {month.year} {times[2]}") if times[2] else None
+    begins = local_time(f"{date_text} {month.year} {start}")
+    finishes = local_time(f"{date_text} {month.year} {end}") if end.strip() else None
     if begins.month != month.month:
         raise ValueError("Calendar ignored its month filter")
     tags = [
@@ -60,7 +55,6 @@ def _tree_event(card: Tag, month: date) -> ParsedEvent:
 async def collect_trees(
     client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
 ) -> SourceCollection:
-    """Fetch the calendar's visible month filters; each returns that month's full list."""
     result = SourceCollection()
     for month in months(window_start, window_end):
         feed_url = f"{TREES_URL}?month={month:%Y%m}"

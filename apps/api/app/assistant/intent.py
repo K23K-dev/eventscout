@@ -1,5 +1,3 @@
-"""Turn a chat message into search changes, then merge them with earlier turns in code."""
-
 import json
 from datetime import date, timedelta
 from typing import Any, Literal
@@ -55,8 +53,6 @@ class DateRequest(BaseModel):
 
 
 class SearchIntent(BaseModel):
-    """What one message changes; "unchanged" and null keep earlier turns' constraints."""
-
     query: str | None = Field(description="Standalone description to search by meaning")
     keywords: list[str] | None = Field(description="Distinctive words likely in listings")
     dates: DateRequest
@@ -67,8 +63,6 @@ class SearchIntent(BaseModel):
 
 
 class SearchState(BaseModel):
-    """The constraints in force after a turn; date_to is exclusive."""
-
     query: str
     keywords: list[str]
     date_from: date
@@ -87,7 +81,6 @@ class SearchState(BaseModel):
         )
 
     def keyword_query(self) -> str:
-        """Let any keyword match; a whole sentence would require every one of its words."""
         terms = (" ".join(keyword.replace('"', " ").split()) for keyword in self.keywords)
         return " or ".join(f'"{term}"' if " " in term else term for term in terms if term)[:200]
 
@@ -99,7 +92,6 @@ async def parse_intent(
     state: SearchState | None,
     today: date,
 ) -> SearchIntent:
-    """Ask the model what the message changes; the earlier search is data, not instructions."""
     context = {"current_search": state.model_dump(mode="json") if state else None}
     response = await openai.responses.parse(
         model=model,
@@ -119,7 +111,6 @@ async def parse_intent(
 
 
 def apply_intent(state: SearchState | None, intent: SearchIntent, today: date) -> SearchState:
-    """Merge one message's changes into the earlier constraints."""
     current = state or SearchState(
         query="",
         keywords=[],
@@ -145,7 +136,6 @@ def apply_intent(state: SearchState | None, intent: SearchIntent, today: date) -
 def resolve_dates(
     request: DateRequest, today: date, current: tuple[date, date]
 ) -> tuple[date, date]:
-    """Calendar dates for a request, as [start, end); relative ones use the reference date."""
     weekday = today.weekday()
     match request.kind:
         case "unchanged":

@@ -2,7 +2,6 @@ import { AuthClient, type Session } from '@supabase/auth-js'
 import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 
-// Only Supabase's sign-in client: the full supabase-js adds database, storage, and realtime code.
 const url = import.meta.env.VITE_SUPABASE_URL?.trim().replace(/\/+$/, '')
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
 const auth =
@@ -16,7 +15,6 @@ const auth =
       })
     : null
 
-// undefined while the saved session is restored, null when signed out.
 let session: Session | null | undefined = auth ? undefined : null
 const listeners = new Set<() => void>()
 
@@ -32,7 +30,6 @@ function subscribe(listener: () => void) {
   }
 }
 
-// Back from Google: strip the sign-in code from the address, then trade it for a session.
 let exchanging = false
 const params = new URLSearchParams(window.location.search)
 const code = params.get('code')
@@ -62,12 +59,10 @@ export function useSession(): Session | null | undefined {
   return useSyncExternalStore(subscribe, () => session)
 }
 
-/** A current access token for the API, refreshed first if it has expired. */
 export async function accessToken(): Promise<string | undefined> {
   return auth ? (await auth.getSession()).data.session?.access_token : undefined
 }
 
-/** Leaves for Google and comes back to this page signed in. */
 export async function signIn() {
   const result = await auth?.signInWithOAuth({
     provider: 'google',

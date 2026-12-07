@@ -1,5 +1,3 @@
-"""Read-only catalog queries; the caller supplies one consistent transaction."""
-
 from datetime import datetime, time
 from typing import Any
 from uuid import UUID
@@ -7,12 +5,11 @@ from uuid import UUID
 from psycopg import AsyncConnection, sql
 
 from app.events.models import EventFilters, EventPage, EventResponse
-from app.storage.models import ATLANTA, EventContent
+from app.models import ATLANTA, EventContent
 
 _PUBLIC_COLUMNS = sql.SQL(", ").join(
     sql.Identifier("e", name) for name in ("id", *EventContent.model_fields)
 )
-# The calendars listing each event, and its AI summary and topics.
 _SOURCE_DETAILS = sql.SQL("""
     JOIN LATERAL (
         SELECT jsonb_agg(jsonb_build_object(
@@ -64,7 +61,6 @@ class EventRepository:
                 if filters.q
                 else sql.SQL("")
             )
-            # Upcoming starts first, so months-long exhibitions don't fill the first pages.
             cursor = await self._connection.execute(
                 sql.SQL("""
                     SELECT {}, {}
@@ -106,7 +102,6 @@ class EventRepository:
         return EventResponse.model_validate(row) if row is not None else None
 
     async def get_by_ids(self, event_ids: list[UUID]) -> list[EventResponse]:
-        """Events in the given order, whatever their date or status, as earlier turns showed."""
         if not event_ids:
             return []
         cursor = await self._connection.execute(
@@ -120,7 +115,6 @@ class EventRepository:
         return [EventResponse.model_validate(row) for row in await cursor.fetchall()]
 
     async def get_many(self, event_ids: list[UUID], filters: EventFilters) -> list[EventResponse]:
-        """Listed events among the given IDs that pass every filter except the keywords."""
         if not event_ids:
             return []
         where, parameters = self._search_conditions(filters.model_copy(update={"q": None}))
