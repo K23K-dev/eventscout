@@ -8,7 +8,6 @@ from openai import AsyncOpenAI, OpenAIError
 from pinecone import AsyncIndex, AsyncPinecone, PineconeError
 from psycopg import AsyncConnection, sql
 
-from app.database import connect_database
 from app.ingestion.enrichment import PROMPT_VERSION, summarize
 from app.models import EventContent
 from app.settings import Settings
@@ -50,7 +49,7 @@ async def run_indexing(settings: Settings) -> IndexReport:
     assert settings.openai_api_key is not None and settings.pinecone_api_key is not None
     report = IndexReport()
     async with (
-        connect_database(settings) as connection,
+        settings.connect() as connection,
         AsyncOpenAI(api_key=settings.openai_api_key.get_secret_value()) as openai,
         AsyncPinecone(api_key=settings.pinecone_api_key.get_secret_value()) as pinecone,
         await pinecone.index(settings.pinecone_index) as index,

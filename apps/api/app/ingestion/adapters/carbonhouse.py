@@ -9,10 +9,11 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl
 
-from app.ingestion.adapters.http import fetch_bytes, fetch_pages
 from app.ingestion.adapters.parsing import (
     cost_price,
     described_price,
+    fetch_bytes,
+    fetch_pages,
     image_url,
     local_time,
     months,

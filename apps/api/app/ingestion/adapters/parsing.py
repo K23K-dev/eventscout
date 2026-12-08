@@ -1,13 +1,18 @@
+import asyncio
 import re
-from datetime import date, datetime
+from collections.abc import Callable
+from datetime import UTC, date, datetime
 from html import unescape
 from typing import Literal
 from urllib.parse import urljoin
 
+import httpx
 from bs4 import BeautifulSoup, Tag
 from dateutil import parser
 from dateutil.rrule import MONTHLY, rrule
+from icalendar import Calendar, Event
 
+from app.ingestion.records import ParsedEvent, SourceCollection
 from app.models import ATLANTA
 
 LocationKind = Literal["in_person", "online", "hybrid", "unknown"]
@@ -91,3 +96,74 @@ def months(start: datetime, end: datetime) -> list[date]:
     first = start.astimezone(ATLANTA).date().replace(day=1)
     last = end.astimezone(ATLANTA).date()
     return [day.date() for day in rrule(MONTHLY, dtstart=first, until=last)]
+
+
+async def fetch_bytes(
+    client: httpx.AsyncClient, url: str, *, params: dict[str, str] | None = None
+) -> bytes:
+    async def get() -> httpx.Response:
+        async with asyncio.timeout(60):
+            return await client.get(url, params=params)
+
+    try:
+        response = await get()
+    except (httpx.ReadTimeout, TimeoutError):
+        await asyncio.sleep(1)
+        response = await get()
+    response.raise_for_status()
+    return response.content
+
+
+async def fetch_pages(client: httpx.AsyncClient, urls: list[str]) -> list[bytes | BaseException]:
+    semaphore = asyncio.Semaphore(2)
+
+    async def fetch(url: str) -> bytes:
+        async with semaphore:
+            await asyncio.sleep(0.5)
+            return await fetch_bytes(client, url)
+
+    return await asyncio.gather(*(fetch(url) for url in urls), return_exceptions=True)
+
+
+def calendar_text(event: Event, key: str) -> str:
+    value = event.get(key)
+    if isinstance(value, list):
+        raise ValueError(f"Repeated {key} property")
+    return str(value).strip() if value is not None else ""
+
+
+def calendar_date(event: Event, key: str) -> date | datetime | None:
+    if key not in event:
+        return None
+    value: object = event.decoded(key)
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError(f"{key} must have an explicit timezone")
+        return value.astimezone(UTC)
+    return value if isinstance(value, date) else None
+
+
+def calendar_categories(event: Event) -> list[str]:
+    categories = event.get("CATEGORIES")
+    groups = categories if isinstance(categories, list) else [categories] if categories else []
+    return sorted({str(value).strip() for group in groups for value in group.cats if str(value)})
+
+
+def calendar_events(data: bytes) -> list[Event]:
+    try:
+        calendar = Calendar.from_ical(data)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Publisher returned invalid iCalendar data") from exc
+    return [part for part in calendar.walk("VEVENT") if isinstance(part, Event)]
+
+
+def parse_calendar_events(
+    components: list[Event], parse_event: Callable[[Event], ParsedEvent]
+) -> SourceCollection:
+    result = SourceCollection(records_seen=len(components))
+    for part in components:
+        with result.issue_if_fails(str(part.get("UID", "")) or None):
+            if any(key in part for key in ("RRULE", "RDATE", "EXDATE", "RECURRENCE-ID")):
+                raise ValueError("Unexpanded calendar recurrence is unsupported")
+            result.events.append(parse_event(part))
+    return result

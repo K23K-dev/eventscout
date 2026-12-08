@@ -7,7 +7,6 @@ from uuid import UUID
 import httpx
 from psycopg import AsyncConnection
 
-from app.database import connect_database
 from app.ingestion.matching import Observation, group_events
 from app.ingestion.records import in_window
 from app.ingestion.sources import SOURCES, CalendarSource
@@ -110,7 +109,7 @@ async def run_import(settings: Settings, *, source_names: list[str] | None = Non
     start = datetime.now(UTC)
     end = start + timedelta(days=90)
     report = ImportReport(sources=[SourceReport(source=source.config.slug) for source in sources])
-    async with connect_database(settings) as connection:
+    async with settings.connect() as connection:
         cursor = await connection.execute(
             "SELECT pg_try_advisory_lock("
             "hashtextextended('eventscout:catalog-import', 0)) AS acquired"
@@ -128,7 +127,7 @@ async def run_import(settings: Settings, *, source_names: list[str] | None = Non
         groups = _groups(observations, stored, start, end, report)
 
         async def write(part: list[list[Observation]]) -> None:
-            async with connect_database(settings) as writer:
+            async with settings.connect() as writer:
                 writer_store = EventStore(writer)
                 for group in part:
                     members = [(source_ids[member.source], member.event) for member in group]

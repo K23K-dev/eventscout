@@ -5,15 +5,15 @@ import httpx
 from icalendar import Event
 from pydantic import HttpUrl
 
-from app.ingestion.adapters.http import fetch_bytes
-from app.ingestion.adapters.icalendar_feed import (
+from app.ingestion.adapters.parsing import (
     calendar_categories,
     calendar_date,
     calendar_events,
     calendar_text,
+    fetch_bytes,
+    location_kind,
     parse_calendar_events,
 )
-from app.ingestion.adapters.parsing import location_kind
 from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
 from app.models import EventContent
 

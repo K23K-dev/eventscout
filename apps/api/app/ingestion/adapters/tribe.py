@@ -9,10 +9,10 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 from pydantic import HttpUrl
 
-from app.ingestion.adapters.http import fetch_bytes
 from app.ingestion.adapters.parsing import (
     MEMBERS_ONLY,
     cost_price,
+    fetch_bytes,
     image_url,
     location_kind,
     text,

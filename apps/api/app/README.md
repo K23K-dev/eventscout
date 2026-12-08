@@ -28,8 +28,7 @@ Only the scheduled ingestion run writes to the database. The API process only re
 - `events/`: the public catalog's filters, SQL and `/api/events` routes ([catalog API](#catalog-api)).
 - `assistant/`: the LangGraph chat pipeline, the hybrid retrieval that fuses keyword and vector rankings, its streaming endpoint, and sign-in ([AI chat](#ai-chat)).
 - `main.py` builds the FastAPI app: CORS, `/health`, and the two routers. It starts without any external service.
-- `settings.py` reads configuration from `EVENTSCOUT_*` environment variables or `apps/api/.env`.
-- `database.py` opens one autocommit psycopg connection per caller, with dict rows. The code that writes owns its transactions.
+- `settings.py` reads configuration from `EVENTSCOUT_*` environment variables or `apps/api/.env`. Its `connect()` opens one autocommit psycopg connection per caller, with dict rows; the code that writes owns its transactions.
 - `models.py` holds [the event model](#the-event-model) every package shares.
 
 ## The event model
@@ -93,7 +92,7 @@ A Postgres advisory lock allows one import at a time, and the workflow's concurr
 
 Every adapter returns a `SourceCollection` (`records.py`): parsed events, records seen, and issues, such as a record that failed or an export that reached its cap. Its `issue_if_fails` turns a record that fails to download or parse into an issue. Each `ParsedEvent` carries a stable `external_id` (never the date: an ID may repeat, like one show on two month pages, and the importer keeps its last copy), normalized `EventContent`, a picture URL when the calendar publishes one, and whether its source URL is a listing page shared by many events, which matching then can't treat as the event's identity.
 
-Shared code also lives in `adapters/`. `http.py` bounds every download to 60 seconds and fetches detail pages two at a time, half a second apart. `parsing.py` holds the cross-publisher rules: visible text, online/in-person detection, free/paid wording, Atlanta wall-clock times, and the months an import window touches. Every calendar publishes local times, so one `ATLANTA` timezone (in `app/models.py`) covers them. `icalendar_feed.py` reads iCalendar exports for the iCal-based adapters.
+The code adapters share lives in `adapters/parsing.py`. Downloads are bounded to 60 seconds, a page that times out is retried once, and detail pages are fetched two at a time, half a second apart. The cross-publisher rules cover visible text, online/in-person detection, free/paid wording, Atlanta wall-clock times, and the months an import window touches; every calendar publishes local times, so one `ATLANTA` timezone (in `app/models.py`) covers them. It also reads iCalendar exports for the iCal-based adapters.
 
 ### Parsing policy
 
@@ -263,7 +262,7 @@ Before streaming starts, the `signed_in` dependency raises whatever fits a statu
 
 Nothing about a chat is stored on the server. Each answer carries its `SearchState`, the browser sends it back with the next message, and the model starts from it, so "only free ones" refines the last search. The request model caps that state at 2 KB.
 
-Only signed-in users can ask, which keeps AI spending to known accounts. `auth.py` checks the Supabase access token's ES256 signature against the project's published keys, plus issuer, audience and expiry.
+Only signed-in users can ask, which keeps AI spending to known accounts. The `signed_in` dependency checks the Supabase access token's ES256 signature against the project's published keys, plus issuer, audience and expiry.
 
 Listing text and earlier searches reach the model only as labelled data. Structured outputs (`SearchIntent`, `Draft`) are parsed and validated, never executed. Event facts come from the cards, which the web app renders from catalog data, and the reply is rendered as plain text with citation links, never as HTML.
 

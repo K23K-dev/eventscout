@@ -5,12 +5,12 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import BaseModel, Field, HttpUrl, JsonValue, TypeAdapter
 
-from app.ingestion.adapters.http import fetch_bytes
 from app.ingestion.adapters.parsing import (
     LocationKind,
     PriceStatus,
     cost_price,
     described_price,
+    fetch_bytes,
     image_url,
     text,
 )

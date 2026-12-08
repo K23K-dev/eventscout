@@ -6,8 +6,7 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl
 
-from app.ingestion.adapters.http import fetch_bytes
-from app.ingestion.adapters.parsing import local_time, location_kind, months, text
+from app.ingestion.adapters.parsing import fetch_bytes, local_time, location_kind, months, text
 from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
 from app.models import EventContent
 

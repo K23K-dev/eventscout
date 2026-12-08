@@ -76,10 +76,8 @@ async def search_events(
 ) -> list[EventResponse]:
     text = (query if keywords is None else keywords).strip()
     keyword_ids, vector_ids = await asyncio.gather(
-        _keyword_ranking(repository, text, filters, depth)
-        if text or not query.strip()
-        else _no_ranking(),
-        _vector_ranking(openai, index, query, filters, depth) if query.strip() else _no_ranking(),
+        _keyword_ranking(repository, text, filters, depth, query),
+        _vector_ranking(openai, index, query, filters, depth),
     )
     fused = fuse(keyword_ids, vector_ids)
     current = {event.id: event for event in await repository.get_many(fused, filters)}
@@ -87,8 +85,10 @@ async def search_events(
 
 
 async def _keyword_ranking(
-    repository: EventRepository, text: str, filters: EventFilters, depth: int
+    repository: EventRepository, text: str, filters: EventFilters, depth: int, query: str
 ) -> list[UUID]:
+    if not text and query.strip():
+        return []
     ranked = filters.model_copy(update={"q": text or None, "page": 1, "page_size": depth})
     return [event.id for event in (await repository.search(ranked)).items]
 
@@ -96,6 +96,8 @@ async def _keyword_ranking(
 async def _vector_ranking(
     openai: AsyncOpenAI, index: AsyncIndex, query: str, filters: EventFilters, depth: int
 ) -> list[UUID]:
+    if not query.strip():
+        return []
     try:
         response = await openai.embeddings.create(model=EMBEDDING_MODEL, input=[query], timeout=10)
         matches = await index.documents.search(
@@ -109,7 +111,3 @@ async def _vector_ranking(
         logger.warning("Vector search unavailable (%s); using keyword results", type(exc).__name__)
         return []
     return [UUID(match.id) for match in matches.matches]
-
-
-async def _no_ranking() -> list[UUID]:
-    return []

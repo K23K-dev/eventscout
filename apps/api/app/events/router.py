@@ -7,7 +7,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg import Error as DatabaseError
 
-from app.database import connect_database
 from app.events.models import EventFilters, EventPage, EventResponse
 from app.events.repository import EventRepository
 from app.settings import Settings
@@ -22,7 +21,7 @@ def create_events_router(settings: Settings) -> APIRouter:
         try:
             async with (
                 asyncio.timeout(8),
-                connect_database(settings) as connection,
+                settings.connect() as connection,
                 connection.transaction(),
             ):
                 await connection.execute(

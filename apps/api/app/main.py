@@ -5,24 +5,20 @@ from app.assistant.router import create_assistant_router
 from app.events.router import create_events_router
 from app.settings import Settings
 
-
-def create_app(settings: Settings | None = None) -> FastAPI:
-    config = settings if settings is not None else Settings()
-    application = FastAPI(title="EventScout", version="0.1.0")
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=config.cors_origins,
-        allow_methods=["GET", "POST"],
-        allow_headers=["Authorization", "Content-Type"],
-    )
-
-    @application.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
-
-    application.include_router(create_events_router(config))
-    application.include_router(create_assistant_router(config))
-    return application
+settings = Settings()
+app = FastAPI(title="EventScout", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 
 
-app = create_app()
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+app.include_router(create_events_router(settings))
+app.include_router(create_assistant_router(settings))

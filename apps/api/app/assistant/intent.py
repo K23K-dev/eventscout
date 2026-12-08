@@ -18,8 +18,9 @@ message. Return the complete search after this message: copy everything the mess
 change, so earlier constraints carry over. Never add a constraint the person did not state.
 
 - query: a short standalone description of what to look for, written for semantic search, such
-  as "live jazz performances". Mention who it is for, or a venue they name, when they say so.
-  Empty when they want any event.
+  as "live jazz performances". Mention who it is for, or a venue they name, when they say so,
+  but leave out dates, price and format, which have their own fields. Empty when they want any
+  event.
 - keywords: 1-4 distinctive words or short phrases likely to appear in matching listings,
   including any venue they name. Empty when the query is empty.
 - date_from, date_to: the first and last day to search (inclusive), worked out from today;
