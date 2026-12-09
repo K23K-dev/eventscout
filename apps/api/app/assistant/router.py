@@ -3,7 +3,6 @@ import logging
 from collections.abc import AsyncIterable
 from datetime import datetime
 from typing import Annotated, cast
-from uuid import UUID
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.assistant.graph import MAX_CARDS, Turn, build_graph
 from app.assistant.intent import SearchState
-from app.events.models import EventResponse
 from app.models import ATLANTA
 from app.settings import Settings
 
@@ -28,9 +26,7 @@ class TurnRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     message: str = Field(min_length=1, max_length=500)
-    search: SearchState | None = Field(
-        default=None, description="The search the last answer returned, to follow up on it."
-    )
+    search: SearchState | None = None
 
     @field_validator("search")
     @classmethod
@@ -38,14 +34,6 @@ class TurnRequest(BaseModel):
         if value is not None and len(value.model_dump_json()) > 2000:
             raise ValueError("The search is too large")
         return value
-
-
-class TurnAnswer(BaseModel):
-    reply: str | None = Field(default=None, description="Cites cards inline as [n].")
-    cards: list[EventResponse] = Field(default_factory=list)
-    clarification: str | None = Field(default=None, description="A question instead of results.")
-    note: str | None = Field(default=None, description="Why a written reply is missing.")
-    search: SearchState | None = Field(default=None, description="Send back to follow up.")
 
 
 def create_assistant_router(settings: Settings) -> APIRouter:
@@ -69,7 +57,7 @@ def create_assistant_router(settings: Settings) -> APIRouter:
             raise HTTPException(status_code=503, detail="Sign-in isn't configured.")
         try:
             key = await asyncio.to_thread(keys.get_signing_key_from_jwt, credentials.credentials)
-            claims = jwt.decode(
+            jwt.decode(
                 credentials.credentials,
                 key,
                 algorithms=["ES256"],
@@ -78,18 +66,14 @@ def create_assistant_router(settings: Settings) -> APIRouter:
                 leeway=30,
                 options={"require": ["exp", "iat", "sub"]},
             )
-            UUID(claims["sub"])
         except (jwt.PyJWTError, ValueError):
             raise HTTPException(
                 status_code=401, detail="Sign in again to use AI search.", headers=challenge
             ) from None
-        if settings.missing("database_url", "openai_api_key", "pinecone_api_key"):
-            raise HTTPException(status_code=503, detail="AI search isn't configured.")
 
     @router.post("/turns", response_class=EventSourceResponse, dependencies=[Depends(signed_in)])
     async def ask(request: TurnRequest) -> AsyncIterable[ServerSentEvent]:
         yield ServerSentEvent(event="status", data={"stage": "understanding"})
-        assert settings.openai_api_key and settings.pinecone_api_key
         today = datetime.now(ATLANTA).date()
         turn: Turn = {"message": request.message, "today": today, "previous": request.search}
         try:
@@ -114,14 +98,13 @@ def create_assistant_router(settings: Settings) -> APIRouter:
             logger.exception("Chat turn failed")
             yield ServerSentEvent(event="error", data={"message": _FAILED})
             return
-        answer = TurnAnswer(
-            reply=turn.get("reply"),
-            cards=turn.get("cards", []),
-            clarification=turn.get("clarification"),
-            note=turn.get("note"),
-            search=turn.get("search", request.search),
-        )
+        answer = {
+            "reply": turn.get("reply"),
+            "cards": turn.get("cards", []),
+            "clarification": turn.get("clarification"),
+            "note": turn.get("note"),
+            "search": turn.get("search", request.search),
+        }
         yield ServerSentEvent(event="answer", data=answer)
-        yield ServerSentEvent(event="done", data={})
 
     return router

@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl
 
 from app.ingestion.adapters.parsing import fetch_bytes, local_time, location_kind, months, text
-from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
+from app.ingestion.records import ParsedEvent, SourceCollection
 from app.models import EventContent
 
 TREES_URL = "https://www.treesatlanta.org/get-involved/events/"
@@ -61,7 +61,7 @@ async def collect_trees(
         cards = document.select(".event")
         result.records_seen += len(cards)
         if document.select_one("#paginate") is not None:
-            result.issues.append(ParseIssue(None, "Monthly calendar unexpectedly paginated"))
+            result.issues.append("Monthly calendar unexpectedly paginated")
         for card in cards:
             if "online store closes" not in text(card, "h3").casefold():
                 with result.issue_if_fails(None):

@@ -35,19 +35,15 @@ class ImportReport:
         )
 
 
-def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        headers={"User-Agent": "EventScout/0.1 (public calendar event discovery)"},
-        timeout=httpx.Timeout(25),
-        follow_redirects=True,
-        transport=httpx.AsyncHTTPTransport(retries=2, limits=httpx.Limits(max_connections=8)),
-    )
-
-
 async def _collect(
     sources: list[CalendarSource], start: datetime, end: datetime, report: ImportReport
 ) -> list[Observation]:
-    async with _client() as client:
+    async with httpx.AsyncClient(
+        headers={"User-Agent": "EventScout/0.1 (public calendar event discovery)"},
+        timeout=25,
+        follow_redirects=True,
+        transport=httpx.AsyncHTTPTransport(retries=2, limits=httpx.Limits(max_connections=8)),
+    ) as client:
         collections = await asyncio.gather(
             *(source.collect(client, window_start=start, window_end=end) for source in sources),
             return_exceptions=True,
@@ -58,9 +54,7 @@ async def _collect(
             summary.issues.append(f"Collection failed ({type(collection).__name__})")
             continue
         summary.records_seen = collection.records_seen
-        summary.issues.extend(
-            f"{issue.external_id or 'feed'}: {issue.message}" for issue in collection.issues
-        )
+        summary.issues.extend(collection.issues)
         latest = {event.external_id: event for event in collection.events}
         observations.extend(
             Observation(source.config.slug, _PRIORITY[source.config.slug], event)
@@ -69,17 +63,24 @@ async def _collect(
     return observations
 
 
-async def _stored(connection: AsyncConnection[dict[str, Any]]) -> dict[tuple[str, str], UUID]:
+async def _stored(
+    connection: AsyncConnection[dict[str, Any]],
+) -> dict[tuple[str, str], tuple[UUID, str]]:
     cursor = await connection.execute(
-        """SELECT s.slug, r.external_id, r.event_id FROM eventscout.source_records r
-           JOIN eventscout.sources s ON s.id = r.source_id"""
+        """SELECT s.slug, r.external_id, r.event_id, e.content_hash
+           FROM eventscout.source_records r
+           JOIN eventscout.sources s ON s.id = r.source_id
+           JOIN eventscout.event_occurrences e ON e.id = r.event_id"""
     )
-    return {(row["slug"], row["external_id"]): row["event_id"] for row in await cursor.fetchall()}
+    return {
+        (row["slug"], row["external_id"]): (row["event_id"], row["content_hash"])
+        for row in await cursor.fetchall()
+    }
 
 
 def _groups(
     observations: list[Observation],
-    stored: dict[tuple[str, str], UUID],
+    stored: dict[tuple[str, str], tuple[UUID, str]],
     start: datetime,
     end: datetime,
     report: ImportReport,
@@ -88,8 +89,7 @@ def _groups(
         [
             observation
             for observation in observations
-            if (observation.source, observation.event.external_id) in stored
-            or in_window(observation.event.content, start, end)
+            if observation.key in stored or in_window(observation.event.content, start, end)
         ],
         stored,
     )
@@ -118,10 +118,10 @@ async def run_import(settings: Settings, *, source_names: list[str] | None = Non
         if not lock or not lock["acquired"]:
             raise RuntimeError("Another catalog import is already running")
         store = EventStore(connection)
-        source_ids: dict[str, UUID] = {}
         stored = await _stored(connection)
-        for source in sources:
-            source_ids[source.config.slug] = await store.upsert_source(source.config)
+        source_ids = {
+            source.config.slug: await store.upsert_source(source.config) for source in sources
+        }
         observations = await _collect(sources, start, end, report)
         observed_at = datetime.now(UTC)
         groups = _groups(observations, stored, start, end, report)
@@ -130,8 +130,11 @@ async def run_import(settings: Settings, *, source_names: list[str] | None = Non
             async with settings.connect() as writer:
                 writer_store = EventStore(writer)
                 for group in part:
-                    members = [(source_ids[member.source], member.event) for member in group]
-                    await writer_store.upsert_group(members, observed_at)
+                    listings = [
+                        (source_ids[member.source], member.event, stored.get(member.key))
+                        for member in group
+                    ]
+                    await writer_store.upsert_group(listings, observed_at)
 
         async with asyncio.TaskGroup() as tasks:
             for index in range(min(4, len(groups))):

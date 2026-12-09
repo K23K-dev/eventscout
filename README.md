@@ -21,7 +21,7 @@ uv sync --directory apps/api --locked
 ```
 
 Create `apps/api/.env` and `apps/web/.env` from the `.env.example` next to each:
-- **Ingestion** needs `EVENTSCOUT_DATABASE_URL` (the hosted Supabase session-pooler connection string), `EVENTSCOUT_OPENAI_API_KEY`, and `EVENTSCOUT_PINECONE_API_KEY`. The database schema is managed in Supabase. A GitHub Actions workflow runs `pnpm ingest` every six hours with the same three values from repository secrets.
+- **The API and ingestion** need `EVENTSCOUT_DATABASE_URL` (the hosted Supabase session-pooler connection string), `EVENTSCOUT_OPENAI_API_KEY`, and `EVENTSCOUT_PINECONE_API_KEY`. The database schema is managed in Supabase. A GitHub Actions workflow runs `pnpm ingest` every six hours with the same three values from repository secrets.
 - **Sign-in** needs Supabase's Google provider with `http://localhost:5173/**` and `http://127.0.0.1:5173/**` allowed as redirect URLs, `EVENTSCOUT_SUPABASE_URL` in `apps/api/.env`, and the project URL and publishable key in `apps/web/.env`.
 
 Run `pnpm dev:api` and `pnpm dev:web` in separate terminals. Web: <http://localhost:5173> · API docs: <http://127.0.0.1:8000/docs>

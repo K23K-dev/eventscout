@@ -1,6 +1,6 @@
 import asyncio
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from html import unescape
 from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
@@ -17,7 +17,7 @@ from app.ingestion.adapters.parsing import (
     location_kind,
     text,
 )
-from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection, issue_message
+from app.ingestion.records import ParsedEvent, SourceCollection, issue_message
 from app.models import EventContent
 
 _REGISTRATION = re.compile(
@@ -26,38 +26,14 @@ _REGISTRATION = re.compile(
 _ACADEMIC_NOTICE = re.compile(
     r"\bdeadline\b|^(?:fall|spring|winter|summer|thanksgiving) break\b", re.I
 )
-_LABELS = (
-    "Summary sentence",
-    "Summary",
-    "Event time",
-    "Location",
-    "Location URL",
-    "Location email",
-    "Location phone",
-    "Fee",
-    "Extras",
-    "Associated importer",
-    "Invited audience",
-    "Mercury ID",
-    "Source updated",
-    "Groups",
-)
 _LABEL_PATTERN = re.compile(
-    r"^[ \t]*(" + "|".join(re.escape(label) for label in _LABELS) + r")[ \t]*$",
+    r"^[ \t]*(Summary sentence|Summary|Event time|Location|Location URL|Location email|"
+    r"Location phone|Fee|Extras|Associated importer|Invited audience|Mercury ID|"
+    r"Source updated|Groups)[ \t]*$",
     re.MULTILINE,
 )
 
-FEEDS = {
-    "arts": 12,
-    "career": 13,
-    "conference": 14,
-    "institute": 111,
-    "other": 15,
-    "seminar": 16,
-    "special": 17,
-    "sports": 18,
-    "workshop": 20,
-}
+FEEDS = (12, 13, 14, 111, 15, 16, 17, 18, 20)
 
 
 async def collect(
@@ -71,10 +47,10 @@ async def collect(
             url = f"https://calendar.gatech.edu/taxonomy/term/{term}/feed"
             return parse_feed(await fetch_bytes(client, url))
 
-    feeds = await asyncio.gather(*(feed(term) for term in FEEDS.values()), return_exceptions=True)
-    for name, parsed in zip(FEEDS, feeds, strict=True):
+    feeds = await asyncio.gather(*(feed(term) for term in FEEDS), return_exceptions=True)
+    for term, parsed in zip(FEEDS, feeds, strict=True):
         if isinstance(parsed, BaseException):
-            result.issues.append(ParseIssue(None, f"{name}: {issue_message(parsed)}"))
+            result.issues.append(f"Feed {term}: {issue_message(parsed)}")
             continue
         result.records_seen += parsed.records_seen
         result.issues.extend(parsed.issues)
@@ -101,26 +77,14 @@ def _sections(html: str) -> tuple[str, dict[str, str]]:
     return html[: matches[0].start()] if matches else html, sections
 
 
-def _aware_time(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("Event timestamps must include a timezone offset")
-    return parsed.astimezone(UTC)
-
-
-def _time_values(html: str) -> list[str]:
-    return [
-        value
+def _event_time(html: str) -> tuple[datetime, datetime | None]:
+    times = [
+        datetime.fromisoformat(value)
         for tag in BeautifulSoup(html, "html.parser").find_all("time")
         if isinstance(value := tag.get("datetime"), str)
     ]
-
-
-def _event_time(html: str) -> tuple[datetime, datetime | None]:
-    values = _time_values(html)
-    if len(values) not in (1, 2):
+    if len(times) not in (1, 2):
         raise ValueError("Expected one or two timestamps in Event time")
-    times = [_aware_time(value) for value in values]
     return times[0], times[1] if len(times) == 2 else None
 
 

@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.events.models import EventFilters
 
-MAX_WINDOW_DAYS = 90
 INSTRUCTIONS = """\
 You turn messages about finding events around Georgia Tech and Atlanta into a search.
 Today is {today} in America/New_York.
@@ -50,7 +49,7 @@ class SearchState(BaseModel):
 
     @model_validator(mode="after")
     def cap_window(self) -> Self:
-        longest = self.date_from + timedelta(days=MAX_WINDOW_DAYS - 1)
+        longest = self.date_from + timedelta(days=89)
         self.date_to = min(max(self.date_to, self.date_from), longest)
         return self
 

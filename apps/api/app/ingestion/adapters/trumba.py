@@ -14,12 +14,11 @@ from app.ingestion.adapters.parsing import (
     image_url,
     text,
 )
-from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
+from app.ingestion.records import ParsedEvent, SourceCollection
 from app.models import ATLANTA, EventContent
 
 FEED_URL = "https://www.trumba.com/calendars/emory-events.json"
 _CALENDAR_URL = "https://www.trumba.com/calendars/emory-events"
-_PAGE_LIMIT = 1000
 _JSON_EVENTS = TypeAdapter(list[dict[str, JsonValue]])
 _LOCATION_TYPES: dict[str, LocationKind] = {
     "In-Person": "in_person",
@@ -119,15 +118,6 @@ def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
     )
 
 
-def parse_feed(payload: bytes) -> SourceCollection:
-    records = _JSON_EVENTS.validate_json(payload)
-    result = SourceCollection(records_seen=len(records))
-    for raw in records:
-        with result.issue_if_fails(str(raw["eventID"]) if "eventID" in raw else None):
-            result.events.append(_parse_item(raw))
-    return result
-
-
 async def collect(
     client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
 ) -> SourceCollection:
@@ -136,10 +126,11 @@ async def collect(
         "startdate": f"{start:%Y%m%d}",
         "days": str((window_end.astimezone(ATLANTA).date() - start).days + 1),
         "previousweeks": "0",
-        "events": str(_PAGE_LIMIT),
+        "events": "1000",
     }
-    result = parse_feed(await fetch_bytes(client, FEED_URL, params=params))
-    if result.records_seen >= _PAGE_LIMIT:
-        message = f"Reached the {_PAGE_LIMIT:,}-event cap; coverage is partial"
-        result.issues.append(ParseIssue(None, message))
+    records = _JSON_EVENTS.validate_json(await fetch_bytes(client, FEED_URL, params=params))
+    result = SourceCollection(records_seen=len(records))
+    for raw in records:
+        with result.issue_if_fails(str(raw["eventID"]) if "eventID" in raw else None):
+            result.events.append(_parse_item(raw))
     return result

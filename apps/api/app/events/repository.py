@@ -1,40 +1,11 @@
 from datetime import datetime, time
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
-from psycopg import AsyncConnection, sql
+from psycopg import AsyncConnection
 
 from app.events.models import EventFilters, EventPage, EventResponse
-from app.models import ATLANTA, EventContent
-
-_PUBLIC_COLUMNS = sql.SQL(", ").join(
-    sql.Identifier("e", name) for name in ("id", *EventContent.model_fields)
-)
-_FROM = sql.SQL("""
-    eventscout.event_occurrences e
-    JOIN LATERAL (
-        SELECT jsonb_agg(jsonb_build_object(
-                   'slug', s.slug, 'publisher', s.publisher, 'url', s.url
-               ) ORDER BY s.slug) AS sources
-        FROM eventscout.sources s
-        WHERE s.id IN (SELECT source_id FROM eventscout.source_records WHERE event_id = e.id)
-    ) provenance ON provenance.sources IS NOT NULL
-    LEFT JOIN LATERAL (
-        SELECT summary, topics FROM eventscout.event_enrichments
-        WHERE content_hash = e.content_hash ORDER BY prompt_version DESC LIMIT 1
-    ) enrichment ON true
-""")
-_DETAIL_COLUMNS = sql.SQL("""
-    provenance.sources, enrichment.summary, COALESCE(enrichment.topics, '{}') AS topics,
-    (SELECT r.raw_payload->>'image_url' FROM eventscout.source_records r
-     WHERE r.event_id = e.id AND r.raw_payload->>'image_url' IS NOT NULL
-     ORDER BY r.observed_at DESC LIMIT 1) AS image_url
-""")
-_NOTHING = sql.SQL("")
-_START_TIME = sql.SQL("""
-    CASE WHEN e.all_day THEN e.start_date::timestamp AT TIME ZONE e.timezone
-         ELSE e.starts_at END
-""")
+from app.models import ATLANTA
 
 
 class EventRepository:
@@ -42,33 +13,22 @@ class EventRepository:
         self._connection = connection
 
     async def search(self, filters: EventFilters) -> EventPage:
-        where, parameters = self._search_conditions(filters)
+        where, values = _where(filters)
         cursor = await self._connection.execute(
-            sql.SQL("SELECT count(*) AS total FROM {} WHERE {}").format(_FROM, where),
-            parameters,
+            f"SELECT count(*) AS total FROM eventscout.event_cards WHERE {where}", values
         )
-        count = await cursor.fetchone()
-        assert count is not None
-        total = int(count["total"])
+        total = (await cursor.fetchone() or {"total": 0})["total"]
+        rank = (
+            "ts_rank_cd(search_document, websearch_to_tsquery('english', %(q)s), 32) DESC,"
+            if filters.q
+            else ""
+        )
         offset = (filters.page - 1) * filters.page_size
-        items: list[EventResponse] = []
-        if offset < total:
-            rank = (
-                sql.SQL(
-                    "ts_rank_cd(e.search_document, "
-                    "websearch_to_tsquery('pg_catalog.english', %(q)s), 32) DESC, "
-                )
-                if filters.q
-                else _NOTHING
-            )
-            items = await self._select(
-                where,
-                {**parameters, "limit": filters.page_size, "offset": offset},
-                sql.SQL(
-                    "ORDER BY {} ({} < %(window_start)s) ASC, {} ASC, e.id ASC "
-                    "LIMIT %(limit)s OFFSET %(offset)s"
-                ).format(rank, _START_TIME, _START_TIME),
-            )
+        items = await self._cards(
+            f"{where} ORDER BY {rank} starts < %(window_start)s, starts, id "
+            "LIMIT %(limit)s OFFSET %(offset)s",
+            values | {"limit": filters.page_size, "offset": offset},
+        )
         return EventPage(
             items=items,
             total=total,
@@ -78,63 +38,46 @@ class EventRepository:
         )
 
     async def get(self, event_id: UUID) -> EventResponse | None:
-        events = await self._select(
-            sql.SQL(
-                "e.id = (SELECT COALESCE(merged_into, id) FROM eventscout.event_occurrences "
-                "WHERE id = %(id)s)"
-            ),
+        events = await self._cards(
+            "id = (SELECT COALESCE(merged_into, id) FROM eventscout.event_occurrences "
+            "WHERE id = %(id)s)",
             {"id": event_id},
         )
         return events[0] if events else None
 
     async def get_many(self, event_ids: list[UUID], filters: EventFilters) -> list[EventResponse]:
-        if not event_ids:
-            return []
-        where, parameters = self._search_conditions(filters.model_copy(update={"q": None}))
-        ids = sql.SQL("e.id = ANY(%(ids)s) AND {}").format(where)
-        return await self._select(ids, {**parameters, "ids": event_ids})
+        where, values = _where(filters.model_copy(update={"q": None}))
+        return await self._cards(f"id = ANY(%(ids)s) AND {where}", values | {"ids": event_ids})
 
-    async def _select(
-        self, where: sql.Composable, parameters: dict[str, Any], tail: sql.Composable = _NOTHING
-    ) -> list[EventResponse]:
+    async def _cards(self, where: LiteralString, values: dict[str, Any]) -> list[EventResponse]:
         cursor = await self._connection.execute(
-            sql.SQL("SELECT {}, {} FROM {} WHERE {} {}").format(
-                _PUBLIC_COLUMNS, _DETAIL_COLUMNS, _FROM, where, tail
-            ),
-            parameters,
+            f"""SELECT id, title, description, starts_at, ends_at, all_day, start_date, end_date,
+                timezone, venue, location_kind, region, price_status, price_details, audience,
+                tags, source_url, registration_url, status, sources, summary, topics, image_url
+            FROM eventscout.event_cards WHERE {where}""",
+            values,
         )
         return [EventResponse.model_validate(row) for row in await cursor.fetchall()]
 
-    def _search_conditions(self, filters: EventFilters) -> tuple[sql.Composed, dict[str, Any]]:
-        parameters: dict[str, Any] = {
-            "window_start": datetime.combine(filters.date_from, time.min, ATLANTA),
-            "window_end": datetime.combine(filters.end_date, time.min, ATLANTA),
-        }
-        clauses: list[sql.Composable] = [
-            sql.SQL("e.merged_into IS NULL AND e.status = 'scheduled'"),
-            sql.SQL("""
-                CASE WHEN e.all_day THEN
-                    (e.start_date::timestamp AT TIME ZONE e.timezone) < %(window_end)s AND
-                    (COALESCE(e.end_date, e.start_date + 1)::timestamp AT TIME ZONE e.timezone)
-                        > %(window_start)s
-                ELSE e.starts_at < %(window_end)s AND
-                    COALESCE(e.ends_at > %(window_start)s, e.starts_at >= %(window_start)s)
-                END
-            """),
-        ]
-        if filters.q:
-            parameters["q"] = filters.q
-            clauses.append(
-                sql.SQL("e.search_document @@ websearch_to_tsquery('pg_catalog.english', %(q)s)")
-            )
-        for name in ("region", "location_kind", "price_status"):
-            value = getattr(filters, name)
-            if value is not None:
-                parameters[name] = value
-                clauses.append(
-                    sql.SQL("{} = {}").format(sql.Identifier("e", name), sql.Placeholder(name))
-                )
-        if filters.topic:
-            parameters["topic"] = filters.topic
-            clauses.append(sql.SQL("enrichment.topics @> ARRAY[%(topic)s]::text[]"))
-        return sql.SQL(" AND ").join(clauses), parameters
+
+def _where(filters: EventFilters) -> tuple[LiteralString, dict[str, Any]]:
+    conditions: list[LiteralString] = [
+        "status = 'scheduled'",
+        "starts < %(window_end)s",
+        "(ends > %(window_start)s OR starts >= %(window_start)s)",
+    ]
+    if filters.q:
+        conditions.append("search_document @@ websearch_to_tsquery('english', %(q)s)")
+    if filters.region:
+        conditions.append("region = %(region)s")
+    if filters.location_kind:
+        conditions.append("location_kind = %(location_kind)s")
+    if filters.price_status:
+        conditions.append("price_status = %(price_status)s")
+    if filters.topic:
+        conditions.append("%(topic)s = ANY(topics)")
+    values = filters.model_dump() | {
+        "window_start": datetime.combine(filters.date_from, time.min, ATLANTA),
+        "window_end": datetime.combine(filters.end_date, time.min, ATLANTA),
+    }
+    return " AND ".join(conditions), values

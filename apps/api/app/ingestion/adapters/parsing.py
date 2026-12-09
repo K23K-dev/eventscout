@@ -1,7 +1,7 @@
 import asyncio
 import re
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from html import unescape
 from typing import Literal
 from urllib.parse import urljoin
@@ -132,14 +132,8 @@ def calendar_text(event: Event, key: str) -> str:
     return str(value).strip() if value is not None else ""
 
 
-def calendar_date(event: Event, key: str) -> date | datetime | None:
-    if key not in event:
-        return None
-    value: object = event.decoded(key)
-    if isinstance(value, datetime):
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError(f"{key} must have an explicit timezone")
-        return value.astimezone(UTC)
+def calendar_date(event: Event, key: str) -> date | None:
+    value: object = event.decoded(key) if key in event else None
     return value if isinstance(value, date) else None
 
 

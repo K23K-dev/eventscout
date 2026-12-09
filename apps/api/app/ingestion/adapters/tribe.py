@@ -17,7 +17,7 @@ from app.ingestion.adapters.parsing import (
     location_kind,
     text,
 )
-from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection, issue_message
+from app.ingestion.records import ParsedEvent, SourceCollection, issue_message
 from app.models import ATLANTA, EventContent
 
 _TICKET_WORDS = ("eventbrite", "freshtix", "ticket", "register", "rsvp")
@@ -45,8 +45,6 @@ def _parse(event: dict[str, Any], base_url: str) -> ParsedEvent:
     if not isinstance(identity, int):
         raise ValueError("Missing stable event ID")
     source_url = _url(event.get("url"), base_url)
-    if source_url is None:
-        raise ValueError("Missing event detail URL")
     title = text(event.get("title"))
     description = text(event.get("description"))
     all_day = event.get("all_day") is True
@@ -136,14 +134,12 @@ async def collect(
             events = response["events"]
             pages = int(response["total_pages"])
         except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
-            result.issues.append(
-                ParseIssue(None, f"Calendar page {page} failed: {issue_message(exc)}")
-            )
+            result.issues.append(f"Calendar page {page} failed: {issue_message(exc)}")
             break
         result.records_seen += len(events)
         for item in events:
             if not isinstance(item, dict):
-                result.issues.append(ParseIssue(None, "Expected an event object"))
+                result.issues.append("Expected an event object")
                 continue
             venue = item.get("venue")
             city = text(venue.get("city")).casefold() if isinstance(venue, dict) else ""
@@ -159,5 +155,5 @@ async def collect(
         if page >= pages:
             break
     else:
-        result.issues.append(ParseIssue(None, "Calendar exceeded the 100-page limit"))
+        result.issues.append("Calendar exceeded the 100-page limit")
     return result

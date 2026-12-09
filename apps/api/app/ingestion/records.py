@@ -23,24 +23,19 @@ class ParsedEvent:
             raise ValueError("Missing a stable event ID")
 
 
-@dataclass(frozen=True)
-class ParseIssue:
-    external_id: str | None
-    message: str
-
-
 @dataclass
 class SourceCollection:
     events: list[ParsedEvent] = field(default_factory=list)
     records_seen: int = 0
-    issues: list[ParseIssue] = field(default_factory=list)
+    issues: list[str] = field(default_factory=list)
 
     @contextmanager
     def issue_if_fails(self, external_id: str | None) -> Iterator[None]:
         try:
             yield
         except _RECORD_ERRORS as exc:
-            self.issues.append(ParseIssue(external_id, issue_message(exc)))
+            prefix = f"{external_id}: " if external_id else ""
+            self.issues.append(prefix + issue_message(exc))
 
 
 def issue_message(exc: BaseException) -> str:

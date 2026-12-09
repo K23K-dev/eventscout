@@ -15,6 +15,10 @@ class Observation:
     priority: int
     event: ParsedEvent
 
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.source, self.event.external_id
+
 
 def _label(value: str) -> str:
     return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold()))
@@ -59,7 +63,7 @@ def _keys(item: Observation) -> set[tuple[str, ...]]:
 
 
 def group_events(
-    observations: list[Observation], stored: dict[tuple[str, str], UUID]
+    observations: list[Observation], stored: dict[tuple[str, str], tuple[UUID, str]]
 ) -> list[list[Observation]]:
     parents = list(range(len(observations)))
 
@@ -71,8 +75,8 @@ def group_events(
 
     seen: dict[tuple[str, ...], int] = {}
     for index, item in enumerate(observations):
-        event_id = stored.get((item.source, item.event.external_id))
-        for key in _keys(item) | ({("stored-event", str(event_id))} if event_id else set()):
+        found = stored.get(item.key)
+        for key in _keys(item) | ({("stored-event", str(found[0]))} if found else set()):
             if key in seen:
                 parents[root(index)] = root(seen[key])
             seen[key] = index

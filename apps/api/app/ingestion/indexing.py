@@ -6,7 +6,7 @@ from typing import Any
 
 from openai import AsyncOpenAI, OpenAIError
 from pinecone import AsyncIndex, AsyncPinecone, PineconeError
-from psycopg import AsyncConnection, sql
+from psycopg import AsyncConnection
 
 from app.ingestion.enrichment import PROMPT_VERSION, summarize
 from app.models import EventContent
@@ -16,11 +16,6 @@ logger = logging.getLogger(__name__)
 
 EMBEDDING_MODEL = "text-embedding-3-small"
 NAMESPACE = "events"
-_BATCH_SIZE = 50
-_DESCRIPTION_LIMIT = 6000
-_CONTENT_COLUMNS = sql.SQL(", ").join(
-    sql.Identifier("e", name) for name in EventContent.model_fields
-)
 
 
 @dataclass
@@ -40,13 +35,12 @@ def embedding_text(content: EventContent, summary: str | None, topics: Sequence[
         f"Venue: {content.venue}" if content.venue else "",
         f"Topics: {', '.join(content.tags)}" if content.tags else "",
         f"Audience: {', '.join(content.audience)}" if content.audience else "",
-        content.description[:_DESCRIPTION_LIMIT],
+        content.description[:6000],
     ]
     return "\n".join(line for line in lines if line)
 
 
 async def run_indexing(settings: Settings) -> IndexReport:
-    assert settings.openai_api_key is not None and settings.pinecone_api_key is not None
     report = IndexReport()
     async with (
         settings.connect() as connection,
@@ -57,8 +51,7 @@ async def run_indexing(settings: Settings) -> IndexReport:
         while True:
             cursor = await connection.execute(
                 """SELECT id, event_id, content_version, operation FROM eventscout.index_jobs
-                   WHERE status <> 'succeeded' ORDER BY created_at LIMIT %s""",
-                (_BATCH_SIZE,),
+                   WHERE status <> 'succeeded' ORDER BY created_at LIMIT 50"""
             )
             if not (jobs := await cursor.fetchall()):
                 break
@@ -80,11 +73,10 @@ async def _apply(
     report: IndexReport,
 ) -> None:
     cursor = await connection.execute(
-        sql.SQL(
-            "SELECT e.id, e.content_version, e.merged_into, e.content_hash, {}, x.summary, "
-            "x.topics FROM eventscout.event_occurrences e LEFT JOIN eventscout.event_enrichments x "
-            "ON x.content_hash = e.content_hash AND x.prompt_version = %s WHERE e.id = ANY(%s)"
-        ).format(_CONTENT_COLUMNS),
+        """SELECT e.*, x.summary, x.topics FROM eventscout.event_occurrences e
+           LEFT JOIN eventscout.event_enrichments x
+               ON x.content_hash = e.content_hash AND x.prompt_version = %s
+           WHERE e.id = ANY(%s)""",
         (PROMPT_VERSION, [job["event_id"] for job in jobs]),
     )
     events = {row["id"]: row for row in await cursor.fetchall()}
@@ -121,7 +113,6 @@ async def _apply(
                 for event, content, _ in upserts
             ],
         )
-        vectors = sorted(response.data, key=lambda item: item.index)
         await index.documents.upsert(
             namespace=NAMESPACE,
             documents=[
@@ -134,7 +125,7 @@ async def _apply(
                     "price_status": content.price_status,
                     "location_kind": content.location_kind,
                 }
-                for (event, content, bounds), vector in zip(upserts, vectors, strict=True)
+                for (event, content, bounds), vector in zip(upserts, response.data, strict=True)
             ],
         )
     if removed:

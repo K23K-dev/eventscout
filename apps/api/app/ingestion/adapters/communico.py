@@ -16,14 +16,13 @@ from app.ingestion.adapters.parsing import (
     location_kind,
     parse_calendar_events,
 )
-from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
+from app.ingestion.records import ParsedEvent, SourceCollection
 from app.models import ATLANTA, EventContent
 
 CALENDARS = {
     "dekalb": "https://events.dekalblibrary.org",
     "gwinnettpl": "https://gwinnettpl.libnet.info",
 }
-_FEED_LIMIT = 500
 
 
 def _feed_params(location_id: str) -> dict[str, str]:
@@ -98,8 +97,5 @@ async def collect(
             parsed = parse_calendar_events(components, lambda event: _parse_event(event, base))
             result.records_seen += parsed.records_seen
             result.issues.extend(issue for issue in parsed.issues if issue not in result.issues)
-            if location_id != "all" and parsed.records_seen >= _FEED_LIMIT:
-                message = "Reached the 500-event export cap; coverage may be partial"
-                result.issues.append(ParseIssue(name, message))
             result.events.extend(parsed.events)
     return result

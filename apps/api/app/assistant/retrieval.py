@@ -8,6 +8,7 @@ from uuid import UUID
 from openai import AsyncOpenAI, OpenAIError
 from pinecone import AsyncIndex, DenseVectorQuery, PineconeError
 
+from app.assistant.intent import SearchState
 from app.events.models import EventFilters, EventResponse
 from app.events.repository import EventRepository
 from app.ingestion.indexing import EMBEDDING_MODEL, NAMESPACE
@@ -15,7 +16,6 @@ from app.models import ATLANTA
 
 logger = logging.getLogger(__name__)
 
-RRF_K = 60
 _DATES = re.compile(
     r"\b(?:\d+(?:st|nd|rd|th)?|(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
     r"|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
@@ -23,11 +23,11 @@ _DATES = re.compile(
 )
 
 
-def fuse(*rankings: list[UUID], k: int = RRF_K) -> list[UUID]:
+def fuse(*rankings: list[UUID]) -> list[UUID]:
     scores: dict[UUID, float] = {}
     for ranking in rankings:
         for rank, event_id in enumerate(ranking, start=1):
-            scores[event_id] = scores.get(event_id, 0.0) + 1 / (k + rank)
+            scores[event_id] = scores.get(event_id, 0.0) + 1 / (60 + rank)
     return sorted(scores, key=lambda event_id: (-scores[event_id], str(event_id)))
 
 
@@ -64,37 +64,29 @@ def _words(value: str) -> str:
 
 
 async def search_events(
-    repository: EventRepository,
-    openai: AsyncOpenAI,
-    index: AsyncIndex,
-    query: str,
-    filters: EventFilters,
-    *,
-    keywords: str | None = None,
-    limit: int = 5,
-    depth: int = 30,
+    repository: EventRepository, openai: AsyncOpenAI, index: AsyncIndex, search: SearchState
 ) -> list[EventResponse]:
-    text = (query if keywords is None else keywords).strip()
+    filters = search.filters()
     keyword_ids, vector_ids = await asyncio.gather(
-        _keyword_ranking(repository, text, filters, depth, query),
-        _vector_ranking(openai, index, query, filters, depth),
+        _keyword_ranking(repository, search.keyword_query().strip(), filters, search.query),
+        _vector_ranking(openai, index, search.query, filters),
     )
     fused = fuse(keyword_ids, vector_ids)
     current = {event.id: event for event in await repository.get_many(fused, filters)}
-    return distinct([current[event_id] for event_id in fused if event_id in current])[:limit]
+    return distinct([current[event_id] for event_id in fused if event_id in current])
 
 
 async def _keyword_ranking(
-    repository: EventRepository, text: str, filters: EventFilters, depth: int, query: str
+    repository: EventRepository, text: str, filters: EventFilters, query: str
 ) -> list[UUID]:
     if not text and query.strip():
         return []
-    ranked = filters.model_copy(update={"q": text or None, "page": 1, "page_size": depth})
+    ranked = filters.model_copy(update={"q": text or None, "page_size": 30})
     return [event.id for event in (await repository.search(ranked)).items]
 
 
 async def _vector_ranking(
-    openai: AsyncOpenAI, index: AsyncIndex, query: str, filters: EventFilters, depth: int
+    openai: AsyncOpenAI, index: AsyncIndex, query: str, filters: EventFilters
 ) -> list[UUID]:
     if not query.strip():
         return []
@@ -103,7 +95,7 @@ async def _vector_ranking(
         matches = await index.documents.search(
             namespace=NAMESPACE,
             score_by=[DenseVectorQuery(field="embedding", values=response.data[0].embedding)],
-            top_k=depth,
+            top_k=30,
             filter=vector_filter(filters),
             timeout=5,
         )

@@ -24,12 +24,9 @@ def create_events_router(settings: Settings) -> APIRouter:
                 settings.connect() as connection,
                 connection.transaction(),
             ):
-                await connection.execute(
-                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
-                )
                 await connection.execute("SET LOCAL statement_timeout = '5s'")
                 yield EventRepository(connection)
-        except (DatabaseError, RuntimeError, TimeoutError) as exc:
+        except (DatabaseError, TimeoutError) as exc:
             logger.warning("Event catalog request failed: %s", type(exc).__name__)
             raise HTTPException(
                 status_code=503, detail="The event catalog is temporarily unavailable."

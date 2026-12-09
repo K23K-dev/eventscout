@@ -69,18 +69,8 @@ def build_graph(
 
     async def retrieve(state: Turn) -> Turn:
         search = SearchState.model_validate(state["intent"].model_dump(exclude={"clarification"}))
-        async with connection.transaction():
-            await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            evidence = await search_events(
-                repository,
-                openai,
-                index,
-                search.query,
-                search.filters(),
-                keywords=search.keyword_query(),
-                limit=CANDIDATES,
-            )
-        return {"search": search, "evidence": evidence}
+        evidence = await search_events(repository, openai, index, search)
+        return {"search": search, "evidence": evidence[:CANDIDATES]}
 
     async def explain(state: Turn) -> Turn:
         candidates = [_evidence(n, event) for n, event in enumerate(state["evidence"], start=1)]
@@ -118,14 +108,10 @@ def build_graph(
         return END if state.get("clarification") else "retrieve"
 
     graph = StateGraph(Turn)
-    graph.add_node("parse", parse)
-    graph.add_node("retrieve", retrieve)
-    graph.add_node("explain", explain)
-    graph.add_node("validate", validate)
+    graph.add_node(parse)
+    graph.add_sequence([retrieve, explain, validate])
     graph.add_edge(START, "parse")
     graph.add_conditional_edges("parse", after_parse)
-    graph.add_edge("retrieve", "explain")
-    graph.add_edge("explain", "validate")
     graph.add_edge("validate", END)
     return graph.compile()
 

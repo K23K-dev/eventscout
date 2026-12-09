@@ -1,18 +1,13 @@
 from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from psycopg import AsyncConnection, sql
+from psycopg import AsyncConnection
 
 from app.ingestion.records import ParsedEvent
-from app.models import EventContent, SourceInput
+from app.models import SourceInput
 
-_CONTENT_COLUMNS = tuple(EventContent.model_fields)
-_COLUMN_NAMES = sql.SQL(", ").join(sql.Identifier(name) for name in _CONTENT_COLUMNS)
-_CONTENT_PLACEHOLDERS = sql.SQL(", ").join(sql.Placeholder() for _ in _CONTENT_COLUMNS)
-_CONTENT_ASSIGNMENTS = sql.SQL(", ").join(
-    sql.SQL("{} = %s").format(sql.Identifier(name)) for name in _CONTENT_COLUMNS
-)
+Listing = tuple[UUID, ParsedEvent, tuple[UUID, str] | None]
 
 
 class EventStore:
@@ -33,59 +28,59 @@ class EventStore:
         assert row is not None
         return UUID(str(row["id"]))
 
-    async def upsert_group(
-        self, members: list[tuple[UUID, ParsedEvent]], observed_at: datetime
-    ) -> None:
-        content_hash = members[0][1].content.content_hash()
-        values = _content_values(members[0][1].content)
+    async def upsert_group(self, listings: list[Listing], observed_at: datetime) -> None:
+        content = listings[0][1].content
+        content_hash = content.content_hash()
+        stored = list(dict.fromkeys(found for _, _, found in listings if found))
+        event_id = stored[0][0] if stored else uuid4()
+        urls = content.model_dump(mode="json", include={"source_url", "registration_url"})
+        values = content.model_dump() | urls | {"id": event_id, "content_hash": content_hash}
         async with self._connection.transaction():
-            cursor = await self._connection.execute(
-                """
-                SELECT r.event_id, e.content_hash
-                FROM unnest(%s::uuid[], %s::text[])
-                    WITH ORDINALITY AS m(source_id, external_id, ordinal)
-                JOIN eventscout.source_records r USING (source_id, external_id)
-                JOIN eventscout.event_occurrences e ON e.id = r.event_id
-                ORDER BY m.ordinal
-                """,
-                (
-                    [source_id for source_id, _ in members],
-                    [item.external_id for _, item in members],
-                ),
-            )
-            stored = await cursor.fetchall()
-            if stored:
-                event_id = stored[0]["event_id"]
-                if stored[0]["content_hash"] != content_hash:
-                    await self._connection.execute(
-                        sql.SQL(
-                            "UPDATE eventscout.event_occurrences SET {}, content_hash = %s "
-                            "WHERE id = %s"
-                        ).format(_CONTENT_ASSIGNMENTS),
-                        (*values, content_hash, event_id),
+            if not stored:
+                await self._connection.execute(
+                    """
+                    INSERT INTO eventscout.event_occurrences (
+                        id, title, description, starts_at, ends_at, all_day, start_date, end_date,
+                        timezone, venue, location_kind, region, price_status, price_details,
+                        audience, tags, source_url, registration_url, status, content_hash
+                    ) VALUES (
+                        %(id)s, %(title)s, %(description)s, %(starts_at)s, %(ends_at)s,
+                        %(all_day)s, %(start_date)s, %(end_date)s, %(timezone)s, %(venue)s,
+                        %(location_kind)s, %(region)s, %(price_status)s, %(price_details)s,
+                        %(audience)s, %(tags)s, %(source_url)s, %(registration_url)s, %(status)s,
+                        %(content_hash)s
                     )
-            else:
-                cursor = await self._connection.execute(
-                    sql.SQL(
-                        "INSERT INTO eventscout.event_occurrences ({}, content_hash) "
-                        "VALUES ({}, %s) RETURNING id"
-                    ).format(_COLUMN_NAMES, _CONTENT_PLACEHOLDERS),
-                    (*values, content_hash),
+                    """,
+                    values,
                 )
-                event = await cursor.fetchone()
-                assert event is not None
-                event_id = event["id"]
-            if merge_ids := sorted({row["event_id"] for row in stored} - {event_id}, key=str):
+            elif stored[0][1] != content_hash:
+                await self._connection.execute(
+                    """
+                    UPDATE eventscout.event_occurrences SET (
+                        title, description, starts_at, ends_at, all_day, start_date, end_date,
+                        timezone, venue, location_kind, region, price_status, price_details,
+                        audience, tags, source_url, registration_url, status, content_hash
+                    ) = (
+                        %(title)s, %(description)s, %(starts_at)s, %(ends_at)s, %(all_day)s,
+                        %(start_date)s, %(end_date)s, %(timezone)s, %(venue)s, %(location_kind)s,
+                        %(region)s, %(price_status)s, %(price_details)s, %(audience)s, %(tags)s,
+                        %(source_url)s, %(registration_url)s, %(status)s, %(content_hash)s
+                    )
+                    WHERE id = %(id)s
+                    """,
+                    values,
+                )
+            if merged := [other for other, _ in stored[1:]]:
                 await self._connection.execute(
                     "UPDATE eventscout.source_records SET event_id = %s WHERE event_id = ANY(%s)",
-                    (event_id, merge_ids),
+                    (event_id, merged),
                 )
                 await self._connection.execute(
                     """
                     UPDATE eventscout.event_occurrences SET merged_into = %s
                     WHERE id = ANY(%s) OR merged_into = ANY(%s)
                     """,
-                    (event_id, merge_ids, merge_ids),
+                    (event_id, merged, merged),
                 )
             async with self._connection.cursor() as records:
                 await records.executemany(
@@ -99,15 +94,6 @@ class EventStore:
                     """,
                     [
                         (event_id, source_id, item.external_id, observed_at, item.image_url)
-                        for source_id, item in members
+                        for source_id, item, _ in listings
                     ],
                 )
-
-
-def _content_values(content: EventContent) -> tuple[Any, ...]:
-    fields = content.model_dump(mode="python")
-    fields["source_url"] = str(content.source_url)
-    fields["registration_url"] = (
-        str(content.registration_url) if content.registration_url is not None else None
-    )
-    return tuple(fields[name] for name in _CONTENT_COLUMNS)

@@ -14,11 +14,10 @@ from app.ingestion.adapters.parsing import (
     location_kind,
     parse_calendar_events,
 )
-from app.ingestion.records import ParsedEvent, ParseIssue, SourceCollection
+from app.ingestion.records import ParsedEvent, SourceCollection
 from app.models import EventContent
 
 FEED_URL = "https://calendar.gsu.edu/calendar/1.ics"
-_PARENT_EXPORT_LIMIT = 1000
 _TEAM = re.compile(
     r"(?:Georgia State University|Kennesaw State University|Agnes Scott College) "
     r"(?:Men['’]s|Women['’]s|Football|Volleyball|Baseball|Softball|Beach Volleyball)\b",
@@ -58,12 +57,6 @@ def _parse_event(event: Event) -> ParsedEvent:
     return ParsedEvent(calendar_text(event, "UID"), content)
 
 
-def parse_feed(data: bytes) -> tuple[SourceCollection, int]:
-    components = calendar_events(data)
-    parent_urls = {str(component.get("URL", "")) for component in components} - {""}
-    return parse_calendar_events(components, _parse_event), len(parent_urls)
-
-
 def _discovery_event(event: ParsedEvent) -> bool:
     content = event.content
     title = content.title.casefold()
@@ -83,9 +76,6 @@ async def collect(
     window_end: datetime,
     url: str = FEED_URL,
 ) -> SourceCollection:
-    parsed, parent_count = parse_feed(await fetch_bytes(client, url))
+    parsed = parse_calendar_events(calendar_events(await fetch_bytes(client, url)), _parse_event)
     parsed.events = [event for event in parsed.events if _discovery_event(event)]
-    if parent_count >= _PARENT_EXPORT_LIMIT:
-        message = f"Reached the {_PARENT_EXPORT_LIMIT:,}-parent-event cap; coverage is partial"
-        parsed.issues.append(ParseIssue(None, message))
     return parsed

@@ -36,17 +36,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     settings = Settings()
-    if settings.missing("database_url"):
-        parser.error("set EVENTSCOUT_DATABASE_URL in apps/api/.env")
-    ai_keys = settings.missing("openai_api_key", "pinecone_api_key")
-    if ai_keys:
-        print(f"Skipping summaries and indexing: set {', '.join(ai_keys)}.", file=sys.stderr)
-    try:
-        imported = _stage("Import", run_import(settings, source_names=args.source))
-        indexed = None if ai_keys else _stage("Indexing", run_indexing(settings))
-    except KeyboardInterrupt:
-        print("Interrupted. Rerun the command to resume safely.", file=sys.stderr)
-        return 130
+    imported = _stage("Import", run_import(settings, source_names=args.source))
+    indexed = _stage("Indexing", run_indexing(settings))
     stages = {"import": imported, "index": indexed}
     report = {name: asdict(result) if result else None for name, result in stages.items()}
     print(json.dumps(report, indent=2, ensure_ascii=True))
