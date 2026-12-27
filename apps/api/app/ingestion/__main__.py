@@ -24,13 +24,14 @@ def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
     logging.getLogger("app").setLevel(logging.INFO)
     settings = Settings()
+
     imported = _stage("Import", run_import(settings))
     indexed = _stage("Indexing", run_indexing(settings))
     stages = {"import": imported, "index": indexed}
-    report = {name: asdict(result) if result else None for name, result in stages.items()}
-    print(json.dumps(report, indent=2, ensure_ascii=True))
-    failed = imported is None or imported.failed or not indexed or indexed.errors
-    return 1 if failed else 0
+    print(json.dumps(stages, default=asdict, indent=2))
+    if imported is None or indexed is None:
+        return 1
+    return 1 if imported.failed or indexed.errors else 0
 
 
 if __name__ == "__main__":

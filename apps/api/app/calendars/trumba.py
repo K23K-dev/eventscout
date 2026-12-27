@@ -5,20 +5,12 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import BaseModel, Field, HttpUrl, JsonValue, TypeAdapter
 
-from app.ingestion.adapters.parsing import (
-    LocationKind,
-    PriceStatus,
-    cost_price,
-    described_price,
-    fetch_bytes,
-    image_url,
-    text,
-)
-from app.ingestion.records import ParsedEvent, SourceCollection
-from app.models import ATLANTA, EventContent
+from app.calendars.parsing import cost_price, fetch_bytes, image_url, text
+from app.calendars.records import ParsedEvent, SourceCollection
+from app.models import ATLANTA, EventContent, LocationKind, PriceStatus
 
-FEED_URL = "https://www.trumba.com/calendars/emory-events.json"
 _CALENDAR_URL = "https://www.trumba.com/calendars/emory-events"
+FEED_URL = f"{_CALENDAR_URL}.json"
 _JSON_EVENTS = TypeAdapter(list[dict[str, JsonValue]])
 _LOCATION_TYPES: dict[str, LocationKind] = {
     "In-Person": "in_person",
@@ -59,10 +51,7 @@ def _url(value: str) -> HttpUrl:
 def _price(cost: str, payment_required: bool, description: str) -> tuple[PriceStatus, str | None]:
     if payment_required:
         return "paid", cost or "Payment required by the registration provider"
-    status, details = cost_price(cost)
-    if status != "unknown" or details:
-        return status, details
-    return described_price(description)
+    return cost_price(cost, description)
 
 
 def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
@@ -81,18 +70,11 @@ def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
     price_status, price_details = _price(
         text(fields.get("cost", "")), event.requiresPayment, description
     )
-    audience = [
-        label.strip()
-        for key in ("event open to", "intended audience")
-        for label in text(fields.get(key, "")).split(",")
-        if label.strip()
-    ]
-    tags = [
-        label.strip()
-        for key in ("university event topic", "event type", "economics event type", "type of art")
-        for label in text(fields.get(key, "")).split(",")
-        if label.strip()
-    ]
+
+    def labels(*keys: str) -> list[str]:
+        values = (text(fields[key]) for key in keys if key in fields)
+        return [label for value in values for label in value.split(",")]
+
     content = EventContent(
         title=text(event.title),
         description=description,
@@ -101,12 +83,12 @@ def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
         all_day=event.allDay,
         start_date=start_date,
         end_date=end_date,
-        venue=text(event.location) or None,
+        venue=text(event.location),
         location_kind=_LOCATION_TYPES.get(event.locationType, "unknown"),
         price_status=price_status,
         price_details=price_details,
-        audience=audience,
-        tags=tags,
+        audience=labels("event open to", "intended audience"),
+        tags=labels("university event topic", "event type", "economics event type", "type of art"),
         source_url=HttpUrl(f"{_CALENDAR_URL}?eventid={event.eventID}"),
         registration_url=_url(registration) if registration else None,
         status="cancelled" if event.canceled else "scheduled",
@@ -128,9 +110,11 @@ async def collect(
         "previousweeks": "0",
         "events": "1000",
     }
-    records = _JSON_EVENTS.validate_json(await fetch_bytes(client, FEED_URL, params=params))
+    data = await fetch_bytes(client, FEED_URL, params=params)
+    records = _JSON_EVENTS.validate_json(data)
     result = SourceCollection(records_seen=len(records))
     for raw in records:
-        with result.issue_if_fails(str(raw["eventID"]) if "eventID" in raw else None):
+        event_id = str(raw["eventID"]) if "eventID" in raw else None
+        with result.issue_if_fails(event_id):
             result.events.append(_parse_item(raw))
     return result

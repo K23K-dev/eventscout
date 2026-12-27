@@ -1,25 +1,32 @@
 import asyncio
 import logging
 import re
-from datetime import datetime, time
 from typing import Any
 from uuid import UUID
 
 from openai import AsyncOpenAI, OpenAIError
-from pinecone import AsyncIndex, DenseVectorQuery, PineconeError
+from pinecone import AsyncPinecone, DenseVectorQuery, PineconeError
 
-from app.assistant.intent import SearchState
-from app.events.repository import EventRepository
-from app.events.schemas import EventFilters, EventResponse
-from app.models import ATLANTA
-from app.settings import EMBEDDING_MODEL, NAMESPACE
+from app.assistant.intent import MAX_QUERY_LENGTH, SearchState
+from app.catalog import EXACT_FILTERS, EventFilters, EventRepository, EventResponse
+from app.settings import EMBEDDING_MODEL, NAMESPACE, Settings
 
 logger = logging.getLogger(__name__)
+RANKING_LIMIT = 30
+RANK_OFFSET = 60
 
+_WEEKDAY = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+_WRITTEN_DATE = rf"{_MONTH}\.?\s+{_DAY}(?:st|nd|rd|th)?" r"(?:,?\s+\d{4})?"
+_ISO_DATE = r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+_US_DATE = rf"(?:0?[1-9]|1[0-2])/{_DAY}" r"(?:/(?:\d{2}|\d{4}))?"
 _DATES = re.compile(
-    r"\b(?:\d+(?:st|nd|rd|th)?|(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
-    r"|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
-    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b"
+    rf"\b(?:{_WEEKDAY}[.,]?\s+)?(?:{_WRITTEN_DATE}|{_ISO_DATE}|{_US_DATE})\b",
+    re.IGNORECASE,
 )
 
 
@@ -27,35 +34,35 @@ def fuse(*rankings: list[UUID]) -> list[UUID]:
     scores: dict[UUID, float] = {}
     for ranking in rankings:
         for rank, event_id in enumerate(ranking, start=1):
-            scores[event_id] = scores.get(event_id, 0.0) + 1 / (60 + rank)
+            scores[event_id] = scores.get(event_id, 0.0) + 1 / (RANK_OFFSET + rank)
     return sorted(scores, key=lambda event_id: (-scores[event_id], str(event_id)))
 
 
 def vector_filter(filters: EventFilters) -> dict[str, Any]:
-    start = datetime.combine(filters.date_from, time.min, ATLANTA)
-    end = datetime.combine(filters.end_date, time.min, ATLANTA)
-    clauses: dict[str, Any] = {
+    start, end = filters.window()
+    exact = filters.model_dump(include=set(EXACT_FILTERS), exclude_none=True)
+    return {
         "starts_at": {"$lt": int(end.timestamp())},
         "ends_at": {"$gte": int(start.timestamp())},
+        **{name: {"$eq": value} for name, value in exact.items()},
     }
-    for name in ("region", "location_kind", "price_status"):
-        value = getattr(filters, name)
-        if value is not None:
-            clauses[name] = {"$eq": value}
-    return clauses
 
 
 def distinct(events: list[EventResponse]) -> list[EventResponse]:
     seen: set[tuple[str, object]] = set()
     kept: list[EventResponse] = []
     for event in events:
-        title = " ".join(_DATES.sub(" ", _words(event.title)).split())
+        title = _words(_DATES.sub(" ", event.title)) or _words(event.title)
         start = event.start_date if event.all_day else event.starts_at
-        venue = _words((event.venue or "").split(",", 1)[0])
-        keys = {(title, start), (title, venue)}
+        venue = _words(event.venue or "")
+        keys: set[tuple[str, object]] = set()
+        if venue:
+            keys.add((title, venue))
+        if start and not event.has_room:
+            keys.add((title, start))
         if keys.isdisjoint(seen):
             kept.append(event)
-        seen |= keys
+            seen.update(keys)
     return kept
 
 
@@ -64,42 +71,58 @@ def _words(value: str) -> str:
 
 
 async def search_events(
-    repository: EventRepository, openai: AsyncOpenAI, index: AsyncIndex, search: SearchState
+    settings: Settings, openai: AsyncOpenAI, search: SearchState
 ) -> list[EventResponse]:
     filters = search.filters()
-    keyword_ids, vector_ids = await asyncio.gather(
-        _keyword_ranking(repository, search.keyword_query().strip(), filters, search.query),
-        _vector_ranking(openai, index, search.query, filters),
-    )
-    fused = fuse(keyword_ids, vector_ids)
-    current = {event.id: event for event in await repository.get_many(fused, filters)}
-    return distinct([current[event_id] for event_id in fused if event_id in current])
+    query = search.query.strip()
+    keywords = search.keyword_query().strip()
+    keyword_filters = filters.model_copy(update={"q": keywords or None, "page_size": RANKING_LIMIT})
+    async with settings.connect() as connection:
+        repository = EventRepository(connection)
+        if not query:
+            return distinct(await repository.ranked_page(keyword_filters))
 
+        async with asyncio.TaskGroup() as tasks:
+            vector_task = tasks.create_task(
+                _vector_ranking(openai, settings, search.query, filters)
+            )
+            keyword_ids = await repository.ranked_ids(keyword_filters) if keywords else []
+        vector_ids = vector_task.result()
 
-async def _keyword_ranking(
-    repository: EventRepository, text: str, filters: EventFilters, query: str
-) -> list[UUID]:
-    if not text and query.strip():
-        return []
-    ranked = filters.model_copy(update={"q": text or None, "page_size": 30})
-    return [event.id for event in (await repository.search(ranked)).items]
+        if not keywords and not vector_ids:
+            fallback = keyword_filters.model_copy(update={"q": query[:MAX_QUERY_LENGTH]})
+            return distinct(await repository.ranked_page(fallback))
+
+        ranked_ids = fuse(keyword_ids, vector_ids)
+        events = await repository.get_many(ranked_ids, filters)
+
+    by_id = {event.id: event for event in events}
+    return distinct([by_id[event_id] for event_id in ranked_ids if event_id in by_id])
 
 
 async def _vector_ranking(
-    openai: AsyncOpenAI, index: AsyncIndex, query: str, filters: EventFilters
+    openai: AsyncOpenAI, settings: Settings, query: str, filters: EventFilters
 ) -> list[UUID]:
-    if not query.strip():
-        return []
     try:
         response = await openai.embeddings.create(model=EMBEDDING_MODEL, input=[query], timeout=10)
-        matches = await index.documents.search(
-            namespace=NAMESPACE,
-            score_by=[DenseVectorQuery(field="embedding", values=response.data[0].embedding)],
-            top_k=30,
-            filter=vector_filter(filters),
-            timeout=5,
-        )
+        async with (
+            AsyncPinecone(api_key=settings.pinecone_api_key.get_secret_value()) as pinecone,
+            await pinecone.index(settings.pinecone_index) as index,
+        ):
+            matches = await index.documents.search(
+                namespace=NAMESPACE,
+                score_by=[DenseVectorQuery(field="embedding", values=response.data[0].embedding)],
+                top_k=RANKING_LIMIT,
+                filter=vector_filter(filters),
+                timeout=5,
+            )
     except (OpenAIError, PineconeError, TimeoutError) as exc:
         logger.warning("Vector search unavailable (%s); using keyword results", type(exc).__name__)
         return []
-    return [UUID(match.id) for match in matches.matches]
+    ids = []
+    for match in matches.matches:
+        try:
+            ids.append(UUID(match.id))
+        except ValueError:
+            logger.warning("Skipping vector match with an invalid event ID")
+    return ids

@@ -26,55 +26,62 @@ class Enrichment(BaseModel):
     topics: list[Topic] = Field(description="The 1-3 topics that best describe the event")
 
 
+def listing_json(title: str, tags: list[str], description: str) -> str:
+    listing = {"title": title, "tags": tags, "description": description[:1500]}
+    return json.dumps(listing, ensure_ascii=False)
+
+
+async def _summarize_one(
+    openai: AsyncOpenAI, model: str, listing: str, semaphore: asyncio.Semaphore
+) -> Enrichment | None:
+    async with semaphore:
+        try:
+            response = await openai.responses.parse(
+                model=model,
+                instructions=INSTRUCTIONS,
+                input=[{"role": "user", "content": listing}],
+                text_format=Enrichment,
+                reasoning={"effort": "none"},
+                store=False,
+                timeout=30,
+            )
+        except ValueError:
+            return None
+    if (result := response.output_parsed) is None:
+        return None
+    summary = " ".join(result.summary.split())
+    topics = list(dict.fromkeys(result.topics))
+    if not 0 < len(summary) <= 300 or not 0 < len(topics) <= 3:
+        return None
+    return Enrichment(summary=summary, topics=topics)
+
+
 async def summarize(
     connection: AsyncConnection[dict[str, Any]],
     openai: AsyncOpenAI,
     model: str,
-    rows: list[dict[str, Any]],
-) -> tuple[int, int]:
-    listings = {row["content_hash"]: row for row in rows}
+    listings: dict[str, str],
+) -> dict[str, Enrichment]:
     semaphore = asyncio.Semaphore(8)
-
-    async def enrich(row: dict[str, Any]) -> Enrichment | None:
-        listing = dict(title=row["title"], tags=row["tags"], description=row["description"][:1500])
-        async with semaphore:
-            try:
-                response = await openai.responses.parse(
-                    model=model,
-                    instructions=INSTRUCTIONS,
-                    input=[{"role": "user", "content": json.dumps(listing, ensure_ascii=False)}],
-                    text_format=Enrichment,
-                    reasoning={"effort": "none"},
-                    store=False,
-                    timeout=30,
-                )
-            except ValueError:
-                return None
-        if (enrichment := response.output_parsed) is None:
-            return None
-        summary = " ".join(enrichment.summary.split())
-        topics = list(dict.fromkeys(enrichment.topics))
-        if not 0 < len(summary) <= 300 or not 0 < len(topics) <= 3:
-            return None
-        return Enrichment(summary=summary, topics=topics)
-
-    results = await asyncio.gather(*map(enrich, listings.values()), return_exceptions=True)
-    done = {
+    requests = (_summarize_one(openai, model, listing, semaphore) for listing in listings.values())
+    results = await asyncio.gather(*requests, return_exceptions=True)
+    summaries = {
         content_hash: result
         for content_hash, result in zip(listings, results, strict=True)
         if isinstance(result, Enrichment)
     }
-    if done:
+    if summaries:
         async with connection.transaction(), connection.cursor() as insert:
             await insert.executemany(
                 """INSERT INTO eventscout.event_enrichments
                    (content_hash, prompt_version, summary, topics, model)
                    VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                [(key, PROMPT_VERSION, e.summary, e.topics, model) for key, e in done.items()],
+                [
+                    (key, PROMPT_VERSION, result.summary, result.topics, model)
+                    for key, result in summaries.items()
+                ],
             )
-    if failure := next((result for result in results if isinstance(result, BaseException)), None):
-        raise failure
-    for row in rows:
-        if enrichment := done.get(row["content_hash"]):
-            row["summary"], row["topics"] = enrichment.summary, enrichment.topics
-    return len(done), results.count(None)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return summaries

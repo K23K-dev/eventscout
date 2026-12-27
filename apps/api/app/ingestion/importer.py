@@ -1,24 +1,25 @@
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from uuid import UUID
 
 import httpx
-from psycopg import AsyncConnection
 
-from app.ingestion.matching import Observation, group_events
-from app.ingestion.records import in_window
-from app.ingestion.sources import SOURCES
-from app.ingestion.store import EventStore
+from app.calendars.records import SourceCollection, in_window
+from app.calendars.sources import SOURCES
+from app.ingestion.matching import Observation, StoredEvents, group_events
+from app.ingestion.store import EventStore, stage_connection
 from app.settings import Settings
 
+_MAX_WRITERS = 4
 
-@dataclass
+
+@dataclass(frozen=True)
 class SourceReport:
     source: str
-    records_seen: int = 0
-    issues: list[str] = field(default_factory=list)
+    records_seen: int
+    records_accepted: int
+    issues: list[str]
 
 
 @dataclass
@@ -29,11 +30,13 @@ class ImportReport:
     @property
     def failed(self) -> bool:
         return bool(self.sources) and all(
-            source.records_seen == 0 and source.issues for source in self.sources
+            source.records_accepted == 0 and source.issues for source in self.sources
         )
 
 
-async def _collect(start: datetime, end: datetime, report: ImportReport) -> list[Observation]:
+async def _collect(
+    start: datetime, end: datetime, source_ids: dict[str, UUID], report: ImportReport
+) -> list[Observation]:
     async with httpx.AsyncClient(
         headers={"User-Agent": "EventScout/0.1 (public calendar event discovery)"},
         timeout=25,
@@ -47,55 +50,40 @@ async def _collect(start: datetime, end: datetime, report: ImportReport) -> list
     observations: list[Observation] = []
     for priority, (source, collection) in enumerate(zip(SOURCES, collections, strict=True)):
         slug = source.config.slug
-        summary = SourceReport(source=slug)
-        report.sources.append(summary)
         if isinstance(collection, BaseException):
-            summary.issues.append(f"Collection failed ({type(collection).__name__})")
-            continue
-        summary.records_seen = collection.records_seen
-        summary.issues.extend(collection.issues)
+            message = f"Collection failed ({type(collection).__name__})"
+            collection = SourceCollection(issues=[message])
         latest = {event.external_id: event for event in collection.events}
-        observations.extend(Observation(slug, priority, event) for event in latest.values())
+        report.sources.append(
+            SourceReport(
+                source=slug,
+                records_seen=collection.records_seen,
+                records_accepted=len(latest),
+                issues=collection.issues,
+            )
+        )
+        source_id = source_ids[slug]
+        observations.extend(Observation(source_id, priority, event) for event in latest.values())
     return observations
-
-
-async def _stored(
-    connection: AsyncConnection[dict[str, Any]],
-) -> dict[tuple[str, str], tuple[UUID, str]]:
-    cursor = await connection.execute(
-        """SELECT s.slug, r.external_id, r.event_id, e.content_hash
-           FROM eventscout.source_records r
-           JOIN eventscout.sources s ON s.id = r.source_id
-           JOIN eventscout.event_occurrences e ON e.id = r.event_id"""
-    )
-    return {
-        (row["slug"], row["external_id"]): (row["event_id"], row["content_hash"])
-        for row in await cursor.fetchall()
-    }
 
 
 def _groups(
     observations: list[Observation],
-    stored: dict[tuple[str, str], tuple[UUID, str]],
+    stored: StoredEvents,
     start: datetime,
     end: datetime,
     report: ImportReport,
 ) -> list[list[Observation]]:
-    groups = group_events(
-        [
-            observation
-            for observation in observations
-            if observation.key in stored or in_window(observation.event.content, start, end)
-        ],
-        stored,
-    )
+    def overlaps(item: Observation) -> bool:
+        return in_window(item.event.content, start, end)
+
+    eligible = [item for item in observations if item.key in stored or overlaps(item)]
+    groups = group_events(eligible, stored)
+
+    canonical = (group[0] for group in groups)
     report.unique_events = sum(
-        any(
-            member.event.content.status == "scheduled"
-            and in_window(member.event.content, start, end)
-            for member in group
-        )
-        for group in groups
+        item.event.content.status == "scheduled" and (item.key not in stored or overlaps(item))
+        for item in canonical
     )
     return groups
 
@@ -104,34 +92,21 @@ async def run_import(settings: Settings) -> ImportReport:
     start = datetime.now(UTC)
     end = start + timedelta(days=90)
     report = ImportReport()
-    async with settings.connect() as connection:
-        cursor = await connection.execute(
-            "SELECT pg_try_advisory_lock("
-            "hashtextextended('eventscout:catalog-import', 0)) AS acquired"
-        )
-        lock = await cursor.fetchone()
-        if not lock or not lock["acquired"]:
-            raise RuntimeError("Another catalog import is already running")
+    async with stage_connection(settings, "catalog-import") as connection:
         store = EventStore(connection)
-        stored = await _stored(connection)
-        source_ids = {
-            source.config.slug: await store.upsert_source(source.config) for source in SOURCES
-        }
-        observations = await _collect(start, end, report)
+        source_ids = await store.upsert_sources([source.config for source in SOURCES])
+        observations = await _collect(start, end, source_ids, report)
         observed_at = datetime.now(UTC)
+        stored = await store.stored(observations)
         groups = _groups(observations, stored, start, end, report)
 
-        async def write(part: list[list[Observation]]) -> None:
+        async def write_groups(assigned: list[list[Observation]]) -> None:
             async with settings.connect() as writer:
                 writer_store = EventStore(writer)
-                for group in part:
-                    listings = [
-                        (source_ids[member.source], member.event, stored.get(member.key))
-                        for member in group
-                    ]
-                    await writer_store.upsert_group(listings, observed_at)
+                for group in assigned:
+                    await writer_store.upsert_group(group, stored, observed_at)
 
         async with asyncio.TaskGroup() as tasks:
-            for index in range(min(4, len(groups))):
-                tasks.create_task(write(groups[index::4]))
+            for index in range(min(_MAX_WRITERS, len(groups))):
+                tasks.create_task(write_groups(groups[index::_MAX_WRITERS]))
     return report

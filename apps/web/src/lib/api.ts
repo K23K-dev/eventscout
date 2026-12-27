@@ -129,7 +129,7 @@ export async function askEvents(
     for (;;) {
       const { value, done } = await reader.read()
       if (done) return
-      buffer += value.replace(/\r\n/g, '\n')
+      buffer = (buffer + value).replace(/\r\n/g, '\n')
       let end: number
       while ((end = buffer.indexOf('\n\n')) !== -1) {
         const block = buffer.slice(0, end)

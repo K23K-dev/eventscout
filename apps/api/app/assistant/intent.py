@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any, Literal, Self
@@ -6,7 +7,10 @@ from typing import Any, Literal, Self
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, model_validator
 
-from app.events.schemas import EventFilters
+from app.catalog import EventFilters
+from app.models import Region
+
+MAX_QUERY_LENGTH = 200
 
 INSTRUCTIONS = """\
 You turn messages about finding events around Georgia Tech and Atlanta into a search.
@@ -43,58 +47,61 @@ class SearchState(BaseModel):
     keywords: list[str] = Field(description="Distinctive words likely in listings")
     date_from: date = Field(description="First day to search")
     date_to: date = Field(description="Last day to search, inclusive")
-    region: Literal["gt", "atlanta"] | None
+    region: Region | None
     price_status: Price | None
     location_kind: Literal["in_person", "online"] | None
 
     @model_validator(mode="after")
     def cap_window(self) -> Self:
-        longest = self.date_from + timedelta(days=89)
-        self.date_to = min(max(self.date_to, self.date_from), longest)
+        last_allowed = self.date_from + timedelta(days=89)
+        self.date_to = min(max(self.date_to, self.date_from), last_allowed)
         return self
 
     def filters(self) -> EventFilters:
         fields = self.model_dump(exclude={"query", "keywords"})
-        return EventFilters(**fields | {"date_to": self.date_to + timedelta(days=1)})
+        fields["date_to"] = self.date_to + timedelta(days=1)
+        return EventFilters(**fields)
 
     def keyword_query(self) -> str:
-        terms = (" ".join(keyword.replace('"', " ").split()) for keyword in self.keywords)
-        return " or ".join(f'"{term}"' if " " in term else term for term in terms if term)[:200]
+        terms = []
+        for keyword in self.keywords:
+            term = " ".join(keyword.replace('"', " ").split())
+            if term:
+                terms.append(f'"{term}"' if " " in term else term)
+        return " or ".join(terms)[:MAX_QUERY_LENGTH]
 
 
 class SearchIntent(SearchState):
     clarification: str | None = Field(description="Question to ask when no search is possible")
 
 
-async def structured[T: BaseModel](
-    openai: AsyncOpenAI,
-    model: str,
-    instructions: str,
-    today: date,
-    context: dict[str, Any],
-    message: str,
-    schema: type[T],
-    timeout: float,
-) -> T:
-    response = await openai.responses.parse(
-        model=model,
-        instructions=instructions.format(today=f"{today:%A, %B} {today.day}, {today.year}"),
-        input=[
-            {"role": "developer", "content": json.dumps(context, ensure_ascii=False)},
-            {"role": "user", "content": message},
-        ],
-        text_format=schema,
-        reasoning={"effort": "low"},
-        store=False,
-        timeout=timeout,
-    )
-    if response.output_parsed is None:
-        raise ValueError("The model returned no answer")
-    return response.output_parsed
+@dataclass(frozen=True)
+class ChatContext:
+    openai: AsyncOpenAI
+    model: str
+    message: str
+    today: date
 
+    async def structured[T: BaseModel](
+        self, instructions: str, context: dict[str, Any], schema: type[T], timeout: float
+    ) -> T:
+        today = self.today
+        response = await self.openai.responses.parse(
+            model=self.model,
+            instructions=instructions.format(today=f"{today:%A, %B} {today.day}, {today.year}"),
+            input=[
+                {"role": "developer", "content": json.dumps(context, ensure_ascii=False)},
+                {"role": "user", "content": self.message},
+            ],
+            text_format=schema,
+            reasoning={"effort": "low"},
+            store=False,
+            timeout=timeout,
+        )
+        if response.output_parsed is None:
+            raise ValueError("The model returned no answer")
+        return response.output_parsed
 
-async def parse_intent(
-    openai: AsyncOpenAI, model: str, message: str, state: SearchState | None, today: date
-) -> SearchIntent:
-    context = {"current_search": state.model_dump(mode="json") if state else None}
-    return await structured(openai, model, INSTRUCTIONS, today, context, message, SearchIntent, 20)
+    async def parse_intent(self, previous: SearchState | None) -> SearchIntent:
+        context = {"current_search": previous.model_dump(mode="json") if previous else None}
+        return await self.structured(INSTRUCTIONS, context, SearchIntent, 20)

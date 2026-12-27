@@ -1,6 +1,10 @@
+import { tz } from '@date-fns/tz'
+import { format, parseISO } from 'date-fns'
 import type { Event } from '@/lib/api'
 
 export const timezone = 'America/New_York'
+const atlanta = tz(timezone)
+
 export const priceLabels = {
   free: 'Free',
   paid: 'Paid',
@@ -15,18 +19,11 @@ export const locationLabels = {
 }
 
 export function today() {
-  return calendarDate(new Date().toISOString())
+  return format(new Date(), 'yyyy-MM-dd', { in: atlanta })
 }
 
 function calendarDate(value: string) {
-  return value.length === 10
-    ? value
-    : new Intl.DateTimeFormat('en-CA', {
-        timeZone: timezone,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).format(new Date(value))
+  return value.length === 10 ? value : format(value, 'yyyy-MM-dd', { in: atlanta })
 }
 
 export function addDays(date: string, days: number) {
@@ -51,15 +48,8 @@ export function dateWindow(params: URLSearchParams) {
   return { start, end: isDate(to) ? addDays(to, -1) : addDays(start, 29) }
 }
 
-function formatDate(
-  value: string,
-  options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' },
-) {
-  const dateOnly = value.length === 10
-  return new Intl.DateTimeFormat('en-US', {
-    ...options,
-    timeZone: dateOnly ? 'UTC' : timezone,
-  }).format(new Date(dateOnly ? `${value}T12:00:00Z` : value))
+function formatDate(value: string, pattern = 'MMM d') {
+  return format(value.length === 10 ? parseISO(value) : atlanta(value), pattern)
 }
 
 export function dateRange(start: string, end: string) {
@@ -73,16 +63,10 @@ function span(event: Event) {
 }
 
 function clock(value: string) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    hour: 'numeric',
-    minute: '2-digit',
-  }).formatToParts(new Date(value))
-  const part = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find(item => item.type === type)?.value ?? ''
+  const local = atlanta(value)
   return {
-    time: part('minute') === '00' ? part('hour') : `${part('hour')}:${part('minute')}`,
-    period: part('dayPeriod'),
+    time: format(local, local.getMinutes() ? 'h:mm' : 'h'),
+    period: format(local, 'a'),
   }
 }
 
@@ -101,8 +85,7 @@ function timeRange(event: Event) {
 export function whenLabel(event: Event, now: number) {
   const { start, end, multipleDays } = span(event)
   if (!start) return 'Date TBA'
-  const day = (value: string) =>
-    formatDate(value, { weekday: 'short', month: 'short', day: 'numeric' })
+  const day = (value: string) => formatDate(value, 'EEE, MMM d')
   if (
     end &&
     calendarDate(start) < today() &&

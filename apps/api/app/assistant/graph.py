@@ -5,21 +5,23 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from openai import AsyncOpenAI, OpenAIError
-from pinecone import AsyncIndex
-from psycopg import AsyncConnection
+from langgraph.runtime import Runtime
+from openai import OpenAIError
 from pydantic import BaseModel, Field
 
-from app.assistant.intent import SearchIntent, SearchState, parse_intent, structured
+from app.assistant.intent import ChatContext, SearchState
 from app.assistant.retrieval import search_events
-from app.events.repository import EventRepository
-from app.events.schemas import EventResponse
+from app.catalog import EXACT_FILTERS, EventResponse
 from app.models import ATLANTA
+from app.settings import Settings
 
 logger = logging.getLogger(__name__)
 
 CANDIDATES = 8
 MAX_CARDS = 5
+NO_MATCH = "I couldn't find any events matching your search."
+_CITATION = re.compile(r"\s*\[(\d+)\]")
+
 INSTRUCTIONS = """\
 You recommend events around Georgia Tech and Atlanta, choosing only from numbered candidates.
 Today is {today} in America/New_York.
@@ -33,94 +35,90 @@ Reply in 2-4 friendly sentences that answer the person's message:
   cite each one right after mentioning it as [n], using its candidate number.
 - State only facts given for an event. When a price, time, or who can attend is not listed,
   say to check the listing instead of guessing.
-- If none match, say so plainly. You may then offer at most two
-  alternatives that share the same main activity, such as other yoga classes for paddleboard
-  yoga, labeled as alternatives. Otherwise cite nothing more.
+- If none match, return null or explain the mismatch and cite up to two closely related
+  alternatives. Label them as alternatives.
 """
 
 
 class Draft(BaseModel):
-    reply: str = Field(description="The answer, citing candidates inline as [n]")
+    reply: str | None = Field(description="Cite each choice as [n], or return null for no match.")
+
+
+class Answer(BaseModel):
+    reply: str | None = None
+    cards: list[EventResponse] = Field(default_factory=list)
+    clarification: str | None = None
+    note: str | None = None
+    search: SearchState | None
 
 
 class Turn(TypedDict, total=False):
-    message: str
-    today: date
     previous: SearchState | None
-    intent: SearchIntent
     search: SearchState
     evidence: list[EventResponse]
     draft: Draft | None
-    reply: str | None
-    cards: list[EventResponse]
-    clarification: str | None
-    note: str | None
+    answer: Answer
 
 
-def build_graph(
-    connection: AsyncConnection[dict[str, Any]], openai: AsyncOpenAI, index: AsyncIndex, model: str
-) -> CompiledStateGraph[Turn, None, Turn, Turn]:
-    repository = EventRepository(connection)
-
-    async def parse(state: Turn) -> Turn:
+def build_graph(settings: Settings) -> CompiledStateGraph[Turn, ChatContext, Turn, Turn]:
+    async def parse(state: Turn, runtime: Runtime[ChatContext]) -> Turn:
         previous = state.get("previous")
-        intent = await parse_intent(openai, model, state["message"], previous, state["today"])
-        return {"intent": intent, "clarification": intent.clarification}
+        intent = await runtime.context.parse_intent(previous)
+        if intent.clarification:
+            return {"answer": Answer(clarification=intent.clarification, search=previous)}
+        search = intent.model_dump(exclude={"clarification"})
+        return {"search": SearchState.model_validate(search)}
 
-    async def retrieve(state: Turn) -> Turn:
-        search = SearchState.model_validate(state["intent"].model_dump(exclude={"clarification"}))
-        evidence = await search_events(repository, openai, index, search)
-        return {"search": search, "evidence": evidence[:CANDIDATES]}
+    async def retrieve(state: Turn, runtime: Runtime[ChatContext]) -> Turn:
+        evidence = await search_events(settings, runtime.context.openai, state["search"])
+        return {"evidence": evidence[:CANDIDATES]}
 
-    async def explain(state: Turn) -> Turn:
+    async def explain(state: Turn, runtime: Runtime[ChatContext]) -> Turn:
+        if not state["evidence"]:
+            return {"draft": None}
         candidates = [_evidence(n, event) for n, event in enumerate(state["evidence"], start=1)]
         context = {"search": _describe_search(state["search"]), "candidates": candidates}
         try:
-            draft = await structured(
-                openai, model, INSTRUCTIONS, state["today"], context, state["message"], Draft, 30
-            )
+            draft = await runtime.context.structured(INSTRUCTIONS, context, Draft, 30)
         except (OpenAIError, TimeoutError, ValueError) as exc:
             logger.warning("Answer drafting failed (%s)", type(exc).__name__)
             draft = None
         return {"draft": draft}
 
-    def validate(state: Turn) -> Turn:
-        evidence = state["evidence"]
-        draft = state.get("draft")
-        cited = [int(n) for n in re.findall(r"\[(\d+)\]", draft.reply)] if draft else []
-        if (
-            draft is None
-            or not draft.reply.strip()
-            or any(not 0 < n <= len(evidence) for n in cited)
-        ):
-            note = "A written summary isn't available right now; these are the closest matches."
-            return {"reply": None, "cards": evidence[:MAX_CARDS], "note": note}
-        order = list(dict.fromkeys(cited))[:MAX_CARDS]
-        positions = {old: new for new, old in enumerate(order, start=1)}
-        reply = re.sub(
-            r"\s*\[(\d+)\]",
-            lambda match: f" [{positions[int(match[1])]}]" if int(match[1]) in positions else "",
-            draft.reply,
-        )
-        return {"reply": reply, "cards": [evidence[n - 1] for n in order]}
-
-    def after_parse(state: Turn) -> str:
-        return END if state.get("clarification") else "retrieve"
-
-    graph = StateGraph(Turn)
+    graph = StateGraph(Turn, context_schema=ChatContext)
     graph.add_node(parse)
-    graph.add_sequence([retrieve, explain, validate])
+    graph.add_sequence((retrieve, explain, validate))
     graph.add_edge(START, "parse")
-    graph.add_conditional_edges("parse", after_parse)
+    graph.add_conditional_edges("parse", lambda turn: END if "answer" in turn else "retrieve")
     graph.add_edge("validate", END)
     return graph.compile()
+
+
+def validate(state: Turn) -> Turn:
+    search = state["search"]
+    evidence = state["evidence"]
+    draft = state["draft"]
+    text = draft.reply if draft is not None else ""
+    if not evidence or text is None:
+        return {"answer": Answer(search=search, reply=NO_MATCH)}
+
+    cited = list(dict.fromkeys(_CITATION.findall(text)))
+    candidates = {str(rank): event for rank, event in enumerate(evidence, start=1)}
+    if not cited or len(cited) > MAX_CARDS or any(rank not in candidates for rank in cited):
+        note = "A written summary isn't available right now; these are the closest matches."
+        return {"answer": Answer(search=search, cards=evidence[:MAX_CARDS], note=note)}
+
+    cards = [candidates[rank] for rank in cited]
+    positions = {rank: position for position, rank in enumerate(cited, start=1)}
+    reply = _CITATION.sub(lambda match: f" [{positions[match[1]]}]", text)
+    return {"answer": Answer(search=search, reply=reply, cards=cards)}
 
 
 def _describe_search(search: SearchState) -> dict[str, Any]:
     return {
         "looking_for": search.query or "any events",
         "dates": f"{_day(search.date_from)} to {_day(search.date_to)}",
-        **search.model_dump(include={"region", "price_status", "location_kind"}, exclude_none=True),
+        **search.model_dump(include=set(EXACT_FILTERS), exclude_none=True),
     }
 
 
@@ -152,11 +150,12 @@ def _when(event: EventResponse) -> str:
         return "not listed"
     start = event.starts_at.astimezone(ATLANTA)
     text = f"{_day(start.date())}, {_clock(start)}"
-    if event.ends_at is not None:
-        end = event.ends_at.astimezone(ATLANTA)
-        same_day = end.date() == start.date()
-        text += f" to {_clock(end)}" if same_day else f" to {_day(end.date())}, {_clock(end)}"
-    return text
+    if event.ends_at is None:
+        return text
+    end = event.ends_at.astimezone(ATLANTA)
+    if end.date() == start.date():
+        return f"{text} to {_clock(end)}"
+    return f"{text} to {_day(end.date())}, {_clock(end)}"
 
 
 def _day(value: date) -> str:

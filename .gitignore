@@ -1,15 +1,12 @@
-# Local configuration and credentials
 .env
 .env.*
 !.env.example
 !.env.*.example
 
-# JavaScript
 node_modules/
 dist/
 *.tsbuildinfo
 
-# Python
 .venv/
 __pycache__/
 *.py[cod]
@@ -17,15 +14,12 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Logs
 *.log
 
-# Editors and OS files
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
 
-# Local planning notes and editor preferences
 /docs/
 /.editorconfig

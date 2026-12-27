@@ -6,8 +6,8 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl
 
-from app.ingestion.adapters.parsing import fetch_bytes, local_time, location_kind, months, text
-from app.ingestion.records import ParsedEvent, SourceCollection
+from app.calendars.parsing import fetch_bytes, local_time, location_kind, months, text
+from app.calendars.records import ParsedEvent, SourceCollection
 from app.models import EventContent
 
 TREES_URL = "https://www.treesatlanta.org/get-involved/events/"
@@ -18,8 +18,8 @@ def _tree_event(card: Tag, month: date) -> ParsedEvent:
     if anchor is None:
         raise ValueError("Missing event URL")
     url = urljoin(TREES_URL, str(anchor["href"]))
-    identity = re.search(r"-([a-zA-Z0-9]{18})/?$", urlsplit(url).path)
-    if identity is None:
+    event_id = re.search(r"-([a-zA-Z0-9]{18})/?$", urlsplit(url).path)
+    if event_id is None:
         raise ValueError("Unrecognized Trees Atlanta event identity")
     parts = text(card, ".time-place").split("|")
     if len(parts) not in (2, 3):
@@ -48,7 +48,7 @@ def _tree_event(card: Tag, month: date) -> ParsedEvent:
         tags=tags,
         source_url=HttpUrl(url),
     )
-    return ParsedEvent(identity[1], content)
+    return ParsedEvent(event_id[1], content)
 
 
 async def collect_trees(
@@ -57,13 +57,15 @@ async def collect_trees(
     result = SourceCollection()
     for month in months(window_start, window_end):
         feed_url = f"{TREES_URL}?month={month:%Y%m}"
-        document = BeautifulSoup(await fetch_bytes(client, feed_url), "html.parser")
+        data = await fetch_bytes(client, feed_url)
+        document = BeautifulSoup(data, "html.parser")
         cards = document.select(".event")
         result.records_seen += len(cards)
         if document.select_one("#paginate") is not None:
             result.issues.append("Monthly calendar unexpectedly paginated")
         for card in cards:
-            if "online store closes" not in text(card, "h3").casefold():
-                with result.issue_if_fails(None):
-                    result.events.append(_tree_event(card, month))
+            if "online store closes" in text(card, "h3").casefold():
+                continue
+            with result.issue_if_fails(None):
+                result.events.append(_tree_event(card, month))
     return result

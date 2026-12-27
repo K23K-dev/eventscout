@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -31,11 +31,12 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
 
     @asynccontextmanager
-    async def connect(self) -> AsyncGenerator[AsyncConnection[dict[str, Any]]]:
-        async with await AsyncConnection[dict[str, Any]].connect(
+    async def connect(self) -> AsyncIterator[AsyncConnection[dict[str, Any]]]:
+        connection = await AsyncConnection[dict[str, Any]].connect(
             self.database_url.get_secret_value(),
             autocommit=True,
             row_factory=dict_row,
             connect_timeout=5,
-        ) as connection:
+        )
+        async with connection:
             yield connection

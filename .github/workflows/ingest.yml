@@ -42,13 +42,13 @@ jobs:
         run: |
           {
             if [ -s report.json ]; then
-              jq -r '.import | if . then "**\(.unique_events) upcoming events** from \([.sources[] | select(.records_seen > 0)] | length) calendars" else "**Import:** did not run, see the log" end' report.json
+              jq -r '.import | if . then "**\(.unique_events) upcoming events** from \([.sources[] | select(.records_accepted > 0)] | length) calendars" else "**Import:** did not run, see the log" end' report.json
               echo
-              echo '| Source | Seen | Issues |'
-              echo '| --- | ---: | ---: |'
-              jq -r '.import.sources[]? | "| \(.source) | \(.records_seen) | \(.issues | length) |"' report.json
+              echo '| Source | Seen | Accepted | Issues |'
+              echo '| --- | ---: | ---: | ---: |'
+              jq -r '.import.sources[]? | "| \(.source) | \(.records_seen) | \(.records_accepted) | \(.issues | length) |"' report.json
               echo
-              jq -r '.import.sources[]? | select(.records_seen == 0) | if (.issues | length) > 0 then "- **Warning** · **\(.source)** returned no records. \(.issues[0])" else "- **\(.source)** returned no records." end' report.json
+              jq -r '.import.sources[]? | select(.records_accepted == 0) | if (.issues | length) > 0 then "- **Warning** · **\(.source)** had no accepted listings. \(.issues[0])" else "- **\(.source)** had no accepted listings." end' report.json
               echo
               jq -r '.index | "**Search index:** " + if . then "\(.enriched) new summaries (\(.rejected) rejected), \(.embedded) embedded, \(.removed) removed, \(.errors | length) errors" else "did not run, see the log" end' report.json
             fi

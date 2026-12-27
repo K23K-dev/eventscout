@@ -3,13 +3,14 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from html import unescape
+from itertools import chain
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 from pydantic import HttpUrl
 
-from app.ingestion.adapters.parsing import (
+from app.calendars.parsing import (
     MEMBERS_ONLY,
     cost_price,
     fetch_bytes,
@@ -17,10 +18,12 @@ from app.ingestion.adapters.parsing import (
     location_kind,
     text,
 )
-from app.ingestion.records import ParsedEvent, SourceCollection, issue_message
+from app.calendars.records import ParsedEvent, SourceCollection, issue_message
 from app.models import ATLANTA, EventContent
 
 _TICKET_WORDS = ("eventbrite", "freshtix", "ticket", "register", "rsvp")
+_SELF_GUIDED = re.compile(r"\bself[ -]guided\b", re.IGNORECASE)
+_OPEN_ENDED = re.compile(r"\b(?:any day|any time|at your own pace)\b", re.IGNORECASE)
 _ARTSATL_WEEKLY_SERIES = {"uptown-market-atlanta-2"}
 _ARTSATL_EXCLUDED_SERIES = {
     "rudolph-the-red-nosed-reindeer-3",
@@ -36,7 +39,9 @@ def _url(value: object, base: str) -> HttpUrl | None:
 
 
 def _utc(value: object) -> datetime:
-    parsed = datetime.fromisoformat(str(value))
+    if not isinstance(value, str) or not re.search(r"[ Tt]\d{2}", value):
+        raise ValueError("Expected a UTC timestamp with an explicit time")
+    parsed = datetime.fromisoformat(value)
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
@@ -55,33 +60,20 @@ def _parse(event: dict[str, Any], base_url: str, description: str) -> ParsedEven
     else:
         starts_at = _utc(event.get("utc_start_date"))
         ends_at = _utc(event.get("utc_end_date"))
-        if ends_at == starts_at or (
-            str(event.get("slug")) in _ARTSATL_WEEKLY_SERIES
-            and ends_at - starts_at > timedelta(days=7)
-        ):
+        weekly_series = str(event.get("slug")) in _ARTSATL_WEEKLY_SERIES
+        if ends_at == starts_at or (weekly_series and ends_at - starts_at > timedelta(days=7)):
             ends_at = None
-    venues = event.get("venue")
-    venue = venues if isinstance(venues, dict) else {}
-    location = ", ".join(
-        dict.fromkeys(
-            value
-            for field in ("venue", "address", "city", "state", "zip")
-            if (value := text(venue.get(field)))
-        )
-    )
+    venue = event.get("venue")
+    address = ("venue", "address", "city", "state", "zip")
+    parts = [text(venue.get(field)) for field in address] if isinstance(venue, dict) else []
+    location = ", ".join(dict.fromkeys(filter(None, parts)))
     website = event.get("website")
-    registration = (
-        _url(website, str(source_url))
-        if isinstance(website, str) and any(word in website.casefold() for word in _TICKET_WORDS)
-        else None
-    )
+    registration = None
+    if isinstance(website, str) and any(word in website.casefold() for word in _TICKET_WORDS):
+        registration = _url(website, str(source_url))
     price_status, price_details = cost_price(text(event.get("cost")))
-    tags = [
-        label
-        for field in ("categories", "tags")
-        for item in event.get(field, [])
-        if isinstance(item, dict) and (label := text(item.get("name")))
-    ]
+    labels = chain(event.get("categories", []), event.get("tags", []))
+    tags = [text(item.get("name")) for item in labels if isinstance(item, dict)]
     audience = ["Members only"] if MEMBERS_ONLY.search(title) else []
     content = EventContent(
         title=title,
@@ -91,7 +83,7 @@ def _parse(event: dict[str, Any], base_url: str, description: str) -> ParsedEven
         all_day=all_day,
         start_date=start_date,
         end_date=end_date,
-        venue=location or None,
+        venue=location,
         location_kind=location_kind(location),
         price_status=price_status,
         price_details=price_details,
@@ -127,9 +119,10 @@ async def collect(
         if page > 1 and crawl_delay > 0:
             await asyncio.sleep(crawl_delay)
         try:
-            response = json.loads(
-                await fetch_bytes(client, api_url, params={**params, "page": str(page)})
-            )
+            payload = await fetch_bytes(client, api_url, params={**params, "page": str(page)})
+            response = json.loads(payload)
+            if not isinstance(response, dict) or not isinstance(response.get("events"), list):
+                raise ValueError("Expected a calendar page with an events list")
             events = response["events"]
             pages = int(response["total_pages"])
         except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
@@ -143,11 +136,10 @@ async def collect(
             venue = item.get("venue")
             city = text(venue.get("city")).casefold() if isinstance(venue, dict) else ""
             description = text(item.get("description"))
-            evergreen = re.search(
-                r"\bself[ -]guided\b", str(item.get("title", "")), re.I
-            ) and re.search(r"\b(?:any day|any time|at your own pace)\b", description, re.I)
-            excluded = str(item.get("slug", "")) in _ARTSATL_EXCLUDED_SERIES
-            if excluded or city in excluded_cities or evergreen:
+            title = str(item.get("title", ""))
+            if _SELF_GUIDED.search(title) and _OPEN_ENDED.search(description):
+                continue
+            if str(item.get("slug", "")) in _ARTSATL_EXCLUDED_SERIES or city in excluded_cities:
                 continue
             with result.issue_if_fails(str(item.get("id", ""))):
                 result.events.append(_parse(item, api_url, description))

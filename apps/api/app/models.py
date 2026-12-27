@@ -1,9 +1,10 @@
 import hashlib
-import json
+import re
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal, Self
 from zoneinfo import ZoneInfo
 
+import orjson
 from pydantic import (
     AfterValidator,
     AwareDatetime,
@@ -11,12 +12,23 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
-    field_validator,
     model_validator,
 )
 
 ATLANTA = ZoneInfo("America/New_York")
+_ROOM = re.compile(r"\b(?:room|rm|suite|ste|unit|floor|level|studio|lab)\b", re.IGNORECASE)
+
+
+def _normalize_labels(labels: list[str]) -> list[str]:
+    return sorted({label.strip() for label in labels if label.strip()})
+
+
 UtcDatetime = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
+OptionalText = Annotated[str | None, AfterValidator(lambda value: value or None)]
+Labels = Annotated[list[str], AfterValidator(_normalize_labels)]
+LocationKind = Literal["in_person", "online", "hybrid", "unknown"]
+PriceStatus = Literal["free", "paid", "conditional", "unknown"]
+Region = Literal["gt", "atlanta"]
 
 Topic = Literal[
     "music",
@@ -64,13 +76,13 @@ class EventContent(_FrozenModel):
     start_date: date | None = None
     end_date: date | None = None
     timezone: str = ATLANTA.key
-    venue: str | None = None
-    location_kind: Literal["in_person", "online", "hybrid", "unknown"] = "unknown"
-    region: Literal["gt", "atlanta"] = "atlanta"
-    price_status: Literal["free", "paid", "conditional", "unknown"] = "unknown"
-    price_details: str | None = None
-    audience: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
+    venue: OptionalText = None
+    location_kind: LocationKind = "unknown"
+    region: Region = "atlanta"
+    price_status: PriceStatus = "unknown"
+    price_details: OptionalText = None
+    audience: Labels = Field(default_factory=list)
+    tags: Labels = Field(default_factory=list)
     source_url: HttpUrl
     registration_url: HttpUrl | None = None
     status: Literal["scheduled", "cancelled"] = "scheduled"
@@ -78,20 +90,12 @@ class EventContent(_FrozenModel):
     @model_validator(mode="before")
     @classmethod
     def cancelled_title(cls, data: Any) -> Any:
-        title = str(data.get("title", "")) if isinstance(data, dict) else ""
-        if title.lstrip(" *[(").casefold().startswith(("cancelled", "canceled")):
+        if not isinstance(data, dict):
+            return data
+        title = str(data.get("title", "")).lstrip(" *[(").casefold()
+        if title.startswith(("cancelled", "canceled")):
             return {**data, "status": "cancelled"}
         return data
-
-    @field_validator("audience", "tags")
-    @classmethod
-    def normalize_labels(cls, value: list[str]) -> list[str]:
-        return sorted({label.strip() for label in value if label.strip()})
-
-    @field_validator("venue", "price_details")
-    @classmethod
-    def normalize_optional_text(cls, value: str | None) -> str | None:
-        return value or None
 
     @model_validator(mode="after")
     def validate_event_time(self) -> Self:
@@ -100,23 +104,21 @@ class EventContent(_FrozenModel):
                 raise ValueError("all-day events need start_date and cannot have timestamps")
             if self.end_date is not None and self.end_date <= self.start_date:
                 raise ValueError("end_date is exclusive and must be after start_date")
-        else:
-            if self.start_date is not None or self.end_date is not None:
-                raise ValueError("timed events cannot have all-day dates")
-            if self.ends_at is not None and (
-                self.starts_at is None or self.ends_at <= self.starts_at
-            ):
-                raise ValueError("ends_at requires starts_at and must be later")
+            return self
+
+        if self.start_date is not None or self.end_date is not None:
+            raise ValueError("timed events cannot have all-day dates")
+        if self.ends_at is not None and (self.starts_at is None or self.ends_at <= self.starts_at):
+            raise ValueError("ends_at requires starts_at and must be later")
         return self
 
+    @property
+    def has_room(self) -> bool:
+        return bool(self.venue and _ROOM.search(self.venue))
+
     def content_hash(self) -> str:
-        content = json.dumps(
-            self.model_dump(mode="json"),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+        content = orjson.dumps(self.model_dump(mode="json"), option=orjson.OPT_SORT_KEYS)
+        return hashlib.sha256(content).hexdigest()
 
     def bounds(self) -> tuple[datetime, datetime] | None:
         if self.start_date is not None:

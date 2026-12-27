@@ -7,8 +7,17 @@ import { DateRangePicker } from '@/components/DateRangePicker'
 import { EventTile } from '@/components/EventCard'
 import { TopicSelect } from '@/components/TopicSelect'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { cn } from '@/utils/cn'
 import { dateRange, dateWindow } from '@/utils/format'
+
+const searchInput = cn(
+  'w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none',
+  'selection:bg-primary selection:text-primary-foreground',
+  'placeholder:text-muted-foreground disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30',
+  'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
+  'aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40',
+  'h-10 pr-10 pl-9 [&::-webkit-search-cancel-button]:hidden',
+)
 
 const filterKeys = ['q', 'date_from', 'date_to', 'region', 'price_status', 'topic', 'page']
 const toggleFilters = [
@@ -85,14 +94,15 @@ export function Discover() {
         <label className="sr-only" htmlFor="search">
           Search events
         </label>
-        <Input
+        <input
+          data-slot="input"
           id="search"
           name="q"
           type="search"
           defaultValue={keywords}
           maxLength={200}
           placeholder="Search events, venues, or topics"
-          className="h-10 pr-10 pl-9 [&::-webkit-search-cancel-button]:hidden"
+          className={searchInput}
         />
         {keywords && (
           <Button

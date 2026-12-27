@@ -36,7 +36,7 @@ src/
 - **Lean sign-in.** `src/lib/auth.ts` uses `@supabase/auth-js` alone, because the full supabase-js client pushed the bundle past 500 kB. Sign-in uses the PKCE flow: the returning one-time code is removed from the address before the router sees it, then exchanged for a session, which reaches React through `useSyncExternalStore`. Browsing never needs an account, and only the chat sends a token.
 - **Times are Atlanta times.** The catalog is local to Atlanta, so every date and time is formatted in America/New_York with `Intl`, whatever the visitor's timezone. Date-only values (all-day events, URL dates) are calendar days, never instants.
 - **Cards with or without pictures.** Events whose calendar publishes a picture show it. The rest get a cover tinted with their topic's color and icon, so the grid stays even.
-- **Accessible by default:** a skip link on every page, focus moved to the main content on navigation, result counts announced politely, cards that are one big link with a visible focus ring, and only shadcn/Radix controls with keyboard support, never native selects or alerts.
+- **Keyboard and screen reader support.** Every page has a skip link. Navigation moves focus to the main content, result counts are announced politely, and each card is one link with a visible focus ring. The search field, date picker and topic selector all work with a keyboard.
 - **Theme.** Always dark: Georgia Tech navy surfaces with Tech Gold for primary actions and focus. The tokens are in `src/styles.css`, and every text pairing meets WCAG AA.
 
 ## Running

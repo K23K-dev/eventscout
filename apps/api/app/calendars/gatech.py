@@ -1,7 +1,7 @@
-import asyncio
 import re
 from datetime import datetime
 from html import unescape
+from io import StringIO
 from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
 
@@ -9,45 +9,24 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl
 
-from app.ingestion.adapters.parsing import (
-    PriceStatus,
-    cost_price,
-    described_price,
-    fetch_bytes,
-    location_kind,
-    text,
-)
-from app.ingestion.records import ParsedEvent, SourceCollection, issue_message
+from app.calendars.parsing import cost_price, fetch_pages, location_kind, text
+from app.calendars.records import ParsedEvent, SourceCollection, issue_message
 from app.models import EventContent
 
-_REGISTRATION = re.compile(
-    r"\b(?:register|registration|rsvp|tickets?|sign[ -]?up|join online)\b", re.I
-)
-_ACADEMIC_NOTICE = re.compile(
-    r"\bdeadline\b|^(?:fall|spring|winter|summer|thanksgiving) break\b", re.I
-)
-_LABEL_PATTERN = re.compile(
-    r"^[ \t]*(Summary sentence|Summary|Event time|Location|Location URL|Location email|"
-    r"Location phone|Fee|Extras|Associated importer|Invited audience|Mercury ID|"
-    r"Source updated|Groups)[ \t]*$",
-    re.MULTILINE,
-)
-
 FEEDS = (12, 13, 14, 111, 15, 16, 17, 18, 20)
+
+_ACADEMIC_NOTICE = re.compile(
+    r"\bdeadline\b|^(?:fall|spring|winter|summer|thanksgiving) break\b",
+    re.IGNORECASE,
+)
 
 
 async def collect(
     client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
 ) -> SourceCollection:
     result = SourceCollection()
-    semaphore = asyncio.Semaphore(2)
-
-    async def feed(term: int) -> SourceCollection:
-        async with semaphore:
-            url = f"https://calendar.gatech.edu/taxonomy/term/{term}/feed"
-            return parse_feed(await fetch_bytes(client, url))
-
-    feeds = await asyncio.gather(*(feed(term) for term in FEEDS), return_exceptions=True)
+    urls = [f"https://calendar.gatech.edu/taxonomy/term/{term}/feed" for term in FEEDS]
+    feeds = await fetch_pages(client, urls, parse=parse_feed, delay=0)
     for term, parsed in zip(FEEDS, feeds, strict=True):
         if isinstance(parsed, BaseException):
             result.issues.append(f"Feed {term}: {issue_message(parsed)}")
@@ -64,17 +43,43 @@ def _decode(value: str) -> str:
     return unescape(unescape(value))
 
 
-def _text(html: str) -> str:
+def _text(html: str | Tag) -> str:
     return " ".join(_decode(text(html)).split())
 
 
+_SECTION_LABELS = {
+    "Summary sentence",
+    "Summary",
+    "Event time",
+    "Location",
+    "Location URL",
+    "Location email",
+    "Location phone",
+    "Fee",
+    "Extras",
+    "Associated importer",
+    "Invited audience",
+    "Mercury ID",
+    "Source updated",
+    "Groups",
+}
+
+
 def _sections(html: str) -> tuple[str, dict[str, str]]:
-    matches = list(_LABEL_PATTERN.finditer(html))
-    sections = {}
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(html)
-        sections[match.group(1)] = html[match.end() : end].strip()
-    return html[: matches[0].start()] if matches else html, sections
+    intro: list[str] = []
+    sections: dict[str, list[str]] = {}
+    current = intro
+
+    for line in StringIO(html):
+        label = line.strip(" \t\n")
+        if label in _SECTION_LABELS:
+            current = []
+            sections[label] = current
+        else:
+            current.append(line)
+
+    fields = {name: "".join(lines).strip() for name, lines in sections.items()}
+    return "".join(intro), fields
 
 
 def _event_time(html: str) -> tuple[datetime, datetime | None]:
@@ -89,8 +94,7 @@ def _event_time(html: str) -> tuple[datetime, datetime | None]:
 
 
 def _safe_url(value: str, *, base: str = "") -> HttpUrl:
-    decoded = _decode(value).strip()
-    return HttpUrl(urljoin(base, decoded) if base else decoded)
+    return HttpUrl(urljoin(base, _decode(value).strip()))
 
 
 def _description(prefix: str, sections: dict[str, str]) -> str:
@@ -111,36 +115,30 @@ def _leading_text(html: str) -> str:
 
 
 def _labels(soup: BeautifulSoup, path: str) -> list[str]:
-    return sorted(
-        {
-            _text(str(tag))
-            for tag in soup.find_all("a")
-            if isinstance(href := tag.get("href"), str)
-            and urlsplit(href).hostname == "calendar.gatech.edu"
-            and urlsplit(href).path.startswith(path)
-            and _text(str(tag))
-        }
-    )
+    return [
+        _text(tag)
+        for tag in soup.find_all("a")
+        if isinstance(href := tag.get("href"), str)
+        and (url := urlsplit(href)).hostname == "calendar.gatech.edu"
+        and url.path.startswith(path)
+    ]
+
+
+_REGISTRATION = re.compile(
+    r"\b(?:register|registration|rsvp|tickets?|sign[ -]?up|join online)\b",
+    re.IGNORECASE,
+)
 
 
 def _registration_url(soup: BeautifulSoup, source_url: str) -> HttpUrl | None:
     for anchor in soup.find_all("a"):
         href = anchor.get("href")
-        if isinstance(href, str) and _REGISTRATION.search(_text(str(anchor))):
+        if isinstance(href, str) and _REGISTRATION.search(_text(anchor)):
             try:
                 return _safe_url(href, base=source_url)
             except ValueError:
                 continue
     return None
-
-
-def _price(fee: str, tags: list[str], description: str) -> tuple[PriceStatus, str | None]:
-    status, details = cost_price(fee)
-    if status != "unknown" or details:
-        return status, details
-    if "free" in {tag.casefold() for tag in tags}:
-        return "free", "Listed as Free by Georgia Tech"
-    return described_price(description)
 
 
 def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
@@ -152,9 +150,13 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
     description = _description(prefix, sections)
     soup = BeautifulSoup(html, "html.parser")
     tags = _labels(soup, "/event/listings/")
-    audience = _labels(soup, "/event/invited-audience/")
     venue = _leading_text(sections.get("Location", "")) or None
-    price_status, price_details = _price(_leading_text(sections.get("Fee", "")), tags, description)
+    free = any(tag.casefold() == "free" for tag in tags)
+    price_status, price_details = cost_price(
+        _leading_text(sections.get("Fee", "")),
+        description,
+        free_label="Listed as Free by Georgia Tech" if free else None,
+    )
     content = EventContent(
         title=title,
         description=description,
@@ -165,7 +167,7 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
         region="gt",
         price_status=price_status,
         price_details=price_details,
-        audience=audience,
+        audience=_labels(soup, "/event/invited-audience/"),
         tags=tags,
         source_url=source_url,
         registration_url=_registration_url(soup, str(source_url)),

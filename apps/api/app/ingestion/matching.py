@@ -1,23 +1,30 @@
 import re
 import unicodedata
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Iterator
+from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
-from app.ingestion.records import ParsedEvent
-from app.models import EventContent
+from app.calendars.records import ParsedEvent
 
 
-@dataclass(frozen=True)
-class Observation:
-    source: str
+class StoredEvent(NamedTuple):
+    event_id: UUID
+    content_hash: str
+
+
+type StoredEvents = dict[tuple[UUID, str], StoredEvent]
+
+
+class Observation(NamedTuple):
+    source_id: UUID
     priority: int
     event: ParsedEvent
 
     @property
-    def key(self) -> tuple[str, str]:
-        return self.source, self.event.external_id
+    def key(self) -> tuple[UUID, str]:
+        return self.source_id, self.event.external_id
 
 
 def _label(value: str) -> str:
@@ -36,35 +43,33 @@ def _url(value: str) -> str:
     )
 
 
-def _when(content: EventContent) -> str:
-    if content.all_day:
-        return f"{content.timezone}:{content.start_date}"
-    return str(content.starts_at) if content.starts_at else ""
-
-
-def _keys(item: Observation) -> set[tuple[str, ...]]:
+def _keys(item: Observation, stored: StoredEvents) -> Iterator[tuple[str, ...]]:
+    if found := stored.get(item.key):
+        yield "stored-event", str(found.event_id)
     content = item.event.content
-    when = _when(content)
-    if not when:
-        return set()
+    if content.all_day:
+        when = f"{content.timezone}:{content.start_date}"
+    elif content.starts_at is not None:
+        when = str(content.starts_at)
+    else:
+        return
     title = _label(content.title)
-    keys: set[tuple[str, ...]] = set()
     if not item.event.source_url_is_collection:
         url = _url(str(content.source_url))
-        keys.update({("source-url", url, when), ("registration", url, title, when)})
+        yield "source-url", url, when
+        yield "registration", url, title, when
     if content.registration_url is not None:
-        keys.add(("registration", _url(str(content.registration_url)), title, when))
+        yield "registration", _url(str(content.registration_url)), title, when
     if content.venue and content.location_kind == "in_person":
-        keys.add(("source-title-venue", item.source, title, when, _label(content.venue)))
-        venue = _label(content.venue.split(",", 1)[0])
-        if len(venue.split()) >= 3:
-            keys.add(("title-venue", title, when, venue))
-    return keys
+        full = _label(content.venue)
+        yield "source-title-venue", str(item.source_id), title, when, full
+        building = _label(content.venue.split(",", 1)[0])
+        if len(building.split()) >= 3:
+            venue = full if content.has_room else building
+            yield "title-venue", title, when, venue
 
 
-def group_events(
-    observations: list[Observation], stored: dict[tuple[str, str], tuple[UUID, str]]
-) -> list[list[Observation]]:
+def group_events(observations: list[Observation], stored: StoredEvents) -> list[list[Observation]]:
     parents = list(range(len(observations)))
 
     def root(index: int) -> int:
@@ -75,15 +80,12 @@ def group_events(
 
     seen: dict[tuple[str, ...], int] = {}
     for index, item in enumerate(observations):
-        found = stored.get(item.key)
-        for key in _keys(item) | ({("stored-event", str(found[0]))} if found else set()):
-            if key in seen:
-                parents[root(index)] = root(seen[key])
-            seen[key] = index
+        for key in _keys(item, stored):
+            prior = seen.setdefault(key, index)
+            if prior != index:
+                parents[root(index)] = root(prior)
+
     groups: dict[int, list[Observation]] = defaultdict(list)
     for index, item in enumerate(observations):
         groups[root(index)].append(item)
-    return [
-        sorted(group, key=lambda item: (item.priority, item.source, item.event.external_id))
-        for group in groups.values()
-    ]
+    return [sorted(group, key=lambda item: (item.priority, item.key)) for group in groups.values()]

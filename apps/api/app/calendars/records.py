@@ -42,7 +42,14 @@ def issue_message(exc: BaseException) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
     if isinstance(exc, ValidationError):
-        fields = (".".join(map(str, error["loc"])) or "URL" for error in exc.errors())
+        fields = []
+        for error in exc.errors(include_input=False, include_url=False, include_context=False):
+            if error["loc"]:
+                fields.append(".".join(map(str, error["loc"])))
+            elif error["type"].startswith("url_"):
+                fields.append("URL")
+            else:
+                return f"Invalid {exc.title}: {error['msg'].removeprefix('Value error, ')}"
         return f"Invalid event fields: {', '.join(fields)}"
     return str(exc) if isinstance(exc, ValueError) else type(exc).__name__
 
@@ -51,4 +58,6 @@ def in_window(content: EventContent, start: datetime, end: datetime) -> bool:
     if (bounds := content.bounds()) is None:
         return False
     begins, finishes = bounds
-    return begins < end and (finishes > start if finishes > begins else begins >= start)
+    if finishes > begins:
+        return begins < end and finishes > start
+    return start <= begins < end
