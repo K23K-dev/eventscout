@@ -45,12 +45,26 @@ def _utc(value: object) -> datetime:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
+def _venue_address(venue: object) -> str:
+    if not isinstance(venue, dict):
+        return ""
+
+    parts: list[str] = []
+    for field in ("venue", "address", "city", "state", "zip"):
+        part = text(venue.get(field))
+        if part and part not in parts:
+            parts.append(part)
+
+    return ", ".join(parts)
+
+
 def _parse(event: dict[str, Any], base_url: str, description: str) -> ParsedEvent:
     identity = event.get("id")
     if not isinstance(identity, int):
         raise ValueError("Missing stable event ID")
     source_url = _url(event.get("url"), base_url)
     title = text(event.get("title"))
+
     all_day = event.get("all_day") is True
     starts_at = ends_at = None
     start_date = end_date = None
@@ -63,18 +77,18 @@ def _parse(event: dict[str, Any], base_url: str, description: str) -> ParsedEven
         weekly_series = str(event.get("slug")) in _ARTSATL_WEEKLY_SERIES
         if ends_at == starts_at or (weekly_series and ends_at - starts_at > timedelta(days=7)):
             ends_at = None
-    venue = event.get("venue")
-    address = ("venue", "address", "city", "state", "zip")
-    parts = [text(venue.get(field)) for field in address] if isinstance(venue, dict) else []
-    location = ", ".join(dict.fromkeys(filter(None, parts)))
+
+    location = _venue_address(event.get("venue"))
     website = event.get("website")
     registration = None
     if isinstance(website, str) and any(word in website.casefold() for word in _TICKET_WORDS):
         registration = _url(website, str(source_url))
+
     price_status, price_details = cost_price(text(event.get("cost")))
     labels = chain(event.get("categories", []), event.get("tags", []))
     tags = [text(item.get("name")) for item in labels if isinstance(item, dict)]
     audience = ["Members only"] if MEMBERS_ONLY.search(title) else []
+
     content = EventContent(
         title=title,
         description=description,
@@ -92,6 +106,7 @@ def _parse(event: dict[str, Any], base_url: str, description: str) -> ParsedEven
         source_url=source_url,
         registration_url=registration,
     )
+
     image = event.get("image")
     sizes = image.get("sizes", {}) if isinstance(image, dict) else {}
     picture = image_url(sizes.get("medium_large") or image)
@@ -115,9 +130,11 @@ async def collect(
         "ends_after": window_start.astimezone(ATLANTA).strftime("%Y-%m-%d %H:%M:%S"),
         "strict_dates": "true",
     }
+
     for page in range(1, 101):
         if page > 1 and crawl_delay > 0:
             await asyncio.sleep(crawl_delay)
+
         try:
             payload = await fetch_bytes(client, api_url, params={**params, "page": str(page)})
             response = json.loads(payload)
@@ -128,21 +145,26 @@ async def collect(
         except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
             result.issues.append(f"Calendar page {page} failed: {issue_message(exc)}")
             break
+
         result.records_seen += len(events)
         for item in events:
             if not isinstance(item, dict):
                 result.issues.append("Expected an event object")
                 continue
+
             venue = item.get("venue")
             city = text(venue.get("city")).casefold() if isinstance(venue, dict) else ""
             description = text(item.get("description"))
             title = str(item.get("title", ""))
+
             if _SELF_GUIDED.search(title) and _OPEN_ENDED.search(description):
                 continue
             if str(item.get("slug", "")) in _ARTSATL_EXCLUDED_SERIES or city in excluded_cities:
                 continue
+
             with result.issue_if_fails(str(item.get("id", ""))):
                 result.events.append(_parse(item, api_url, description))
+
         if page >= pages:
             break
     else:

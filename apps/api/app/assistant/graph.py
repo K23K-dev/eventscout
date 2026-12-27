@@ -94,23 +94,37 @@ def build_graph(settings: Settings) -> CompiledStateGraph[Turn, ChatContext, Tur
     return graph.compile()
 
 
+def _closest_matches(search: SearchState, evidence: list[EventResponse]) -> Turn:
+    note = "A written summary isn't available right now; these are the closest matches."
+    return {"answer": Answer(search=search, cards=evidence[:MAX_CARDS], note=note)}
+
+
 def validate(state: Turn) -> Turn:
     search = state["search"]
     evidence = state["evidence"]
     draft = state["draft"]
-    text = draft.reply if draft is not None else ""
-    if not evidence or text is None:
+
+    if not evidence:
+        return {"answer": Answer(search=search, reply=NO_MATCH)}
+    if draft is None:
+        return _closest_matches(search, evidence)
+    if draft.reply is None:
         return {"answer": Answer(search=search, reply=NO_MATCH)}
 
-    cited = list(dict.fromkeys(_CITATION.findall(text)))
+    cited = list(dict.fromkeys(_CITATION.findall(draft.reply)))
     candidates = {str(rank): event for rank, event in enumerate(evidence, start=1)}
-    if not cited or len(cited) > MAX_CARDS or any(rank not in candidates for rank in cited):
-        note = "A written summary isn't available right now; these are the closest matches."
-        return {"answer": Answer(search=search, cards=evidence[:MAX_CARDS], note=note)}
+    valid_count = 1 <= len(cited) <= MAX_CARDS
+    if not valid_count or any(rank not in candidates for rank in cited):
+        return _closest_matches(search, evidence)
 
     cards = [candidates[rank] for rank in cited]
     positions = {rank: position for position, rank in enumerate(cited, start=1)}
-    reply = _CITATION.sub(lambda match: f" [{positions[match[1]]}]", text)
+
+    def renumber(match: re.Match[str]) -> str:
+        rank = match.group(1)
+        return f" [{positions[rank]}]"
+
+    reply = _CITATION.sub(renumber, draft.reply)
     return {"answer": Answer(search=search, reply=reply, cards=cards)}
 
 
@@ -146,12 +160,15 @@ def _when(event: EventResponse) -> str:
         if last != event.start_date:
             span += f" to {_day(last)}"
         return f"{span}, all day"
+
     if event.starts_at is None:
         return "not listed"
+
     start = event.starts_at.astimezone(ATLANTA)
     text = f"{_day(start.date())}, {_clock(start)}"
     if event.ends_at is None:
         return text
+
     end = event.ends_at.astimezone(ATLANTA)
     if end.date() == start.date():
         return f"{text} to {_clock(end)}"

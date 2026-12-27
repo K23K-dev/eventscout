@@ -21,8 +21,8 @@ def _source(slug: str, publisher: str, url: str, collect: Collector) -> Calendar
     return CalendarSource(config, collect)
 
 
-def _localist(slug: str, publisher: str, url: str) -> CalendarSource:
-    collect = partial(ical.collect_localist, url=f"{url}/calendar.ics")
+def _localist(slug: str, publisher: str, url: str, feed: str = "calendar.ics") -> CalendarSource:
+    collect = partial(ical.collect_localist, url=f"{url}/{feed}")
     return _source(slug, publisher, url, collect)
 
 
@@ -60,20 +60,55 @@ _ARTSATL_EXCLUDED_CITIES = frozenset(
 )
 
 SOURCES = (
-    _source("gt-calendar", "Georgia Tech", "https://calendar.gatech.edu/rss-feeds", gatech.collect),
-    _source("emory-calendar", "Emory University", "https://www.emory.edu/events", trumba.collect),
     _source(
+        "gt-calendar",
+        "Georgia Tech",
+        "https://calendar.gatech.edu/rss-feeds",
+        gatech.collect,
+    ),
+    _source(
+        "emory-calendar",
+        "Emory University",
+        "https://www.emory.edu/events",
+        trumba.collect,
+    ),
+    _localist(
         "gsu-calendar",
         "Georgia State University",
         "https://calendar.gsu.edu",
-        ical.collect_localist,
+        feed="calendar/1.ics",
     ),
-    _localist("ksu-calendar", "Kennesaw State University", "https://calendar.kennesaw.edu"),
-    _localist("agnes-scott-calendar", "Agnes Scott College", "https://calendar.agnesscott.edu"),
-    _library("dekalb-library", "DeKalb County Public Library", "dekalb"),
-    _library("gwinnett-library", "Gwinnett County Public Library", "gwinnettpl"),
-    _source("trees-atlanta", "Trees Atlanta", nature.TREES_URL, nature.collect_trees),
-    _tribe("piedmont-park", "Piedmont Park Conservancy", "https://piedmontpark.org/calendar/"),
+    _localist(
+        "ksu-calendar",
+        "Kennesaw State University",
+        "https://calendar.kennesaw.edu",
+    ),
+    _localist(
+        "agnes-scott-calendar",
+        "Agnes Scott College",
+        "https://calendar.agnesscott.edu",
+    ),
+    _library(
+        "dekalb-library",
+        "DeKalb County Public Library",
+        "dekalb",
+    ),
+    _library(
+        "gwinnett-library",
+        "Gwinnett County Public Library",
+        "gwinnettpl",
+    ),
+    _source(
+        "trees-atlanta",
+        "Trees Atlanta",
+        nature.TREES_URL,
+        nature.collect_trees,
+    ),
+    _tribe(
+        "piedmont-park",
+        "Piedmont Park Conservancy",
+        "https://piedmontpark.org/calendar/",
+    ),
     _tribe(
         "travel-cobb",
         "Cobb Travel & Tourism",

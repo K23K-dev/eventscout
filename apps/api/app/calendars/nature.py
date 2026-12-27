@@ -21,11 +21,13 @@ def _tree_event(card: Tag, month: date) -> ParsedEvent:
     event_id = re.search(r"-([a-zA-Z0-9]{18})/?$", urlsplit(url).path)
     if event_id is None:
         raise ValueError("Unrecognized Trees Atlanta event identity")
+
     parts = text(card, ".time-place").split("|")
     if len(parts) not in (2, 3):
         raise ValueError("Unrecognized event date and venue")
     date_text, time_text = (part.strip() for part in parts[:2])
     venue = parts[2].strip() if len(parts) == 3 else None
+
     start, _, end = time_text.partition("-")
     if not any(character.isdigit() for character in start):
         raise ValueError("Missing explicit start time")
@@ -33,11 +35,13 @@ def _tree_event(card: Tag, month: date) -> ParsedEvent:
     finishes = local_time(f"{date_text} {month.year} {end}") if end.strip() else None
     if begins.month != month.month:
         raise ValueError("Calendar ignored its month filter")
+
     tags = [
         name
         for name in ("education", "volunteer", "community")
         if card.select_one(f".circle.{name}") is not None
     ]
+
     content = EventContent(
         title=text(card, "h3"),
         description=text(card, "p"),
@@ -57,15 +61,22 @@ async def collect_trees(
     result = SourceCollection()
     for month in months(window_start, window_end):
         feed_url = f"{TREES_URL}?month={month:%Y%m}"
-        data = await fetch_bytes(client, feed_url)
-        document = BeautifulSoup(data, "html.parser")
-        cards = document.select(".event")
-        result.records_seen += len(cards)
-        if document.select_one("#paginate") is not None:
-            result.issues.append("Monthly calendar unexpectedly paginated")
-        for card in cards:
-            if "online store closes" in text(card, "h3").casefold():
-                continue
-            with result.issue_if_fails(None):
-                result.events.append(_tree_event(card, month))
+        with result.issue_if_fails(f"{month:%B %Y}"):
+            data = await fetch_bytes(client, feed_url)
+            _parse_month(data, month, result)
     return result
+
+
+def _parse_month(data: bytes, month: date, result: SourceCollection) -> None:
+    document = BeautifulSoup(data, "html.parser")
+    cards = document.select(".event")
+    result.records_seen += len(cards)
+
+    if document.select_one("#paginate") is not None:
+        result.issues.append("Monthly calendar unexpectedly paginated")
+
+    for card in cards:
+        if "online store closes" in text(card, "h3").casefold():
+            continue
+        with result.issue_if_fails(None):
+            result.events.append(_tree_event(card, month))

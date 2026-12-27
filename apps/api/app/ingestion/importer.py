@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -21,22 +21,24 @@ class SourceReport:
     records_accepted: int
     issues: list[str]
 
+    @property
+    def failed(self) -> bool:
+        return self.records_accepted == 0 and bool(self.issues)
 
-@dataclass
+
+@dataclass(frozen=True)
 class ImportReport:
-    sources: list[SourceReport] = field(default_factory=list)
-    unique_events: int = 0
+    sources: list[SourceReport]
+    unique_events: int
 
     @property
     def failed(self) -> bool:
-        return bool(self.sources) and all(
-            source.records_accepted == 0 and source.issues for source in self.sources
-        )
+        return bool(self.sources) and all(source.failed for source in self.sources)
 
 
 async def _collect(
-    start: datetime, end: datetime, source_ids: dict[str, UUID], report: ImportReport
-) -> list[Observation]:
+    start: datetime, end: datetime, source_ids: dict[str, UUID]
+) -> tuple[list[Observation], list[SourceReport]]:
     async with httpx.AsyncClient(
         headers={"User-Agent": "EventScout/0.1 (public calendar event discovery)"},
         timeout=25,
@@ -47,14 +49,18 @@ async def _collect(
             *(source.collect(client, window_start=start, window_end=end) for source in SOURCES),
             return_exceptions=True,
         )
+
     observations: list[Observation] = []
+    reports: list[SourceReport] = []
+
     for priority, (source, collection) in enumerate(zip(SOURCES, collections, strict=True)):
         slug = source.config.slug
         if isinstance(collection, BaseException):
             message = f"Collection failed ({type(collection).__name__})"
             collection = SourceCollection(issues=[message])
+
         latest = {event.external_id: event for event in collection.events}
-        report.sources.append(
+        reports.append(
             SourceReport(
                 source=slug,
                 records_seen=collection.records_seen,
@@ -62,43 +68,44 @@ async def _collect(
                 issues=collection.issues,
             )
         )
+
         source_id = source_ids[slug]
         observations.extend(Observation(source_id, priority, event) for event in latest.values())
-    return observations
+
+    return observations, reports
 
 
 def _groups(
-    observations: list[Observation],
-    stored: StoredEvents,
-    start: datetime,
-    end: datetime,
-    report: ImportReport,
-) -> list[list[Observation]]:
+    observations: list[Observation], stored: StoredEvents, start: datetime, end: datetime
+) -> tuple[list[list[Observation]], int]:
     def overlaps(item: Observation) -> bool:
         return in_window(item.event.content, start, end)
 
     eligible = [item for item in observations if item.key in stored or overlaps(item)]
     groups = group_events(eligible, stored)
 
-    canonical = (group[0] for group in groups)
-    report.unique_events = sum(
-        item.event.content.status == "scheduled" and (item.key not in stored or overlaps(item))
-        for item in canonical
-    )
-    return groups
+    unique_events = 0
+    for group in groups:
+        primary = group[0]
+        if primary.event.content.status != "scheduled":
+            continue
+        if primary.key in stored and not overlaps(primary):
+            continue
+        unique_events += 1
+
+    return groups, unique_events
 
 
 async def run_import(settings: Settings) -> ImportReport:
     start = datetime.now(UTC)
     end = start + timedelta(days=90)
-    report = ImportReport()
     async with stage_connection(settings, "catalog-import") as connection:
         store = EventStore(connection)
         source_ids = await store.upsert_sources([source.config for source in SOURCES])
-        observations = await _collect(start, end, source_ids, report)
+        observations, reports = await _collect(start, end, source_ids)
         observed_at = datetime.now(UTC)
         stored = await store.stored(observations)
-        groups = _groups(observations, stored, start, end, report)
+        groups, unique_events = _groups(observations, stored, start, end)
 
         async def write_groups(assigned: list[list[Observation]]) -> None:
             async with settings.connect() as writer:
@@ -109,4 +116,4 @@ async def run_import(settings: Settings) -> ImportReport:
         async with asyncio.TaskGroup() as tasks:
             for index in range(min(_MAX_WRITERS, len(groups))):
                 tasks.create_task(write_groups(groups[index::_MAX_WRITERS]))
-    return report
+    return ImportReport(sources=reports, unique_events=unique_events)

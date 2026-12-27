@@ -20,11 +20,11 @@ _ONLINE_PREFIXES = (*_ONLINE_TERMS, "microsoft teams")
 def text(value: object, selector: str | None = None) -> str:
     if selector is not None and isinstance(value, Tag):
         value = value.select_one(selector)
-    if isinstance(value, str):
+    if isinstance(value, str) and ("<" in value or "&" in value):
         value = BeautifulSoup(value, "html.parser")
-    if not isinstance(value, Tag):
-        return ""
-    return " ".join(unescape(value.get_text(" ", strip=True)).split())
+    if isinstance(value, Tag):
+        value = unescape(value.get_text(" ", strip=True))
+    return " ".join(value.split()) if isinstance(value, str) else ""
 
 
 def location_kind(venue: str | None) -> LocationKind:
@@ -100,18 +100,26 @@ def cost_price(
             return "free", free_label
         return described_price(description)
 
-    amounts = [float(price) for pair in _DOLLAR_PRICE.findall(value) for price in pair if price]
+    amounts = []
+    for price, range_end in _DOLLAR_PRICE.findall(value):
+        amounts.append(float(price))
+        if range_end:
+            amounts.append(float(range_end))
+
     if not amounts and re.fullmatch(_AMOUNT, normalized):
         amounts = [float(normalized)]
+
     mentions_free = _FREE_WORDING.search(value) is not None and not _NEGATED_FREE.search(value)
     if any(amount > 0 for amount in amounts):
         has_free_option = mentions_free or 0 in amounts
         return ("conditional" if has_free_option else "paid"), cost
+
     if mentions_free or amounts:
         qualified = re.search(
             r"\b(?:for|with|members?|students?|donations?|suggested|varies|except)\b", value
         )
         return ("conditional" if qualified else "free"), cost
+
     if re.search(r"\b(?:varies|donations?|members?|included (?:in|with))\b", value):
         return "conditional", cost
     return "unknown", cost

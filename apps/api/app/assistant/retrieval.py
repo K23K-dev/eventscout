@@ -1,14 +1,21 @@
 import asyncio
 import logging
 import re
+from collections import defaultdict
 from typing import Any
 from uuid import UUID
 
 from openai import AsyncOpenAI, OpenAIError
 from pinecone import AsyncPinecone, DenseVectorQuery, PineconeError
 
-from app.assistant.intent import MAX_QUERY_LENGTH, SearchState
-from app.catalog import EXACT_FILTERS, EventFilters, EventRepository, EventResponse
+from app.assistant.intent import SearchState
+from app.catalog import (
+    EXACT_FILTERS,
+    MAX_QUERY_LENGTH,
+    EventFilters,
+    EventRepository,
+    EventResponse,
+)
 from app.settings import EMBEDDING_MODEL, NAMESPACE, Settings
 
 logger = logging.getLogger(__name__)
@@ -31,10 +38,11 @@ _DATES = re.compile(
 
 
 def fuse(*rankings: list[UUID]) -> list[UUID]:
-    scores: dict[UUID, float] = {}
+    scores: defaultdict[UUID, float] = defaultdict(float)
     for ranking in rankings:
         for rank, event_id in enumerate(ranking, start=1):
-            scores[event_id] = scores.get(event_id, 0.0) + 1 / (RANK_OFFSET + rank)
+            scores[event_id] += 1 / (RANK_OFFSET + rank)
+
     return sorted(scores, key=lambda event_id: (-scores[event_id], str(event_id)))
 
 
@@ -51,15 +59,18 @@ def vector_filter(filters: EventFilters) -> dict[str, Any]:
 def distinct(events: list[EventResponse]) -> list[EventResponse]:
     seen: set[tuple[str, object]] = set()
     kept: list[EventResponse] = []
+
     for event in events:
         title = _words(_DATES.sub(" ", event.title)) or _words(event.title)
         start = event.start_date if event.all_day else event.starts_at
         venue = _words(event.venue or "")
+
         keys: set[tuple[str, object]] = set()
         if venue:
             keys.add((title, venue))
         if start and not event.has_room:
             keys.add((title, start))
+
         if keys.isdisjoint(seen):
             kept.append(event)
             seen.update(keys)
@@ -77,6 +88,7 @@ async def search_events(
     query = search.query.strip()
     keywords = search.keyword_query().strip()
     keyword_filters = filters.model_copy(update={"q": keywords or None, "page_size": RANKING_LIMIT})
+
     async with settings.connect() as connection:
         repository = EventRepository(connection)
         if not query:
@@ -104,14 +116,20 @@ async def _vector_ranking(
     openai: AsyncOpenAI, settings: Settings, query: str, filters: EventFilters
 ) -> list[UUID]:
     try:
-        response = await openai.embeddings.create(model=EMBEDDING_MODEL, input=[query], timeout=10)
+        response = await openai.embeddings.create(
+            model=EMBEDDING_MODEL,
+            input=[query],
+            timeout=10,
+        )
+
         async with (
             AsyncPinecone(api_key=settings.pinecone_api_key.get_secret_value()) as pinecone,
             await pinecone.index(settings.pinecone_index) as index,
         ):
+            vector_query = DenseVectorQuery(field="embedding", values=response.data[0].embedding)
             matches = await index.documents.search(
                 namespace=NAMESPACE,
-                score_by=[DenseVectorQuery(field="embedding", values=response.data[0].embedding)],
+                score_by=[vector_query],
                 top_k=RANKING_LIMIT,
                 filter=vector_filter(filters),
                 timeout=5,
@@ -119,6 +137,7 @@ async def _vector_ranking(
     except (OpenAIError, PineconeError, TimeoutError) as exc:
         logger.warning("Vector search unavailable (%s); using keyword results", type(exc).__name__)
         return []
+
     ids = []
     for match in matches.matches:
         try:

@@ -1,4 +1,5 @@
 import re
+from contextlib import suppress
 from datetime import datetime
 from html import unescape
 from io import StringIO
@@ -83,14 +84,20 @@ def _sections(html: str) -> tuple[str, dict[str, str]]:
 
 
 def _event_time(html: str) -> tuple[datetime, datetime | None]:
-    times = [
-        datetime.fromisoformat(value)
-        for tag in BeautifulSoup(html, "html.parser").find_all("time")
-        if isinstance(value := tag.get("datetime"), str)
-    ]
-    if len(times) not in (1, 2):
-        raise ValueError("Expected one or two timestamps in Event time")
-    return times[0], times[1] if len(times) == 2 else None
+    soup = BeautifulSoup(html, "html.parser")
+    times = []
+    for tag in soup.find_all("time"):
+        value = tag.get("datetime")
+        if isinstance(value, str):
+            times.append(datetime.fromisoformat(value))
+
+    match times:
+        case [start]:
+            return start, None
+        case [start, end]:
+            return start, end
+        case _:
+            raise ValueError("Expected one or two timestamps in Event time")
 
 
 def _safe_url(value: str, *, base: str = "") -> HttpUrl:
@@ -114,31 +121,29 @@ def _leading_text(html: str) -> str:
     return _text(html.split("<", maxsplit=1)[0])
 
 
-def _labels(soup: BeautifulSoup, path: str) -> list[str]:
-    return [
-        _text(tag)
-        for tag in soup.find_all("a")
-        if isinstance(href := tag.get("href"), str)
-        and (url := urlsplit(href)).hostname == "calendar.gatech.edu"
-        and url.path.startswith(path)
-    ]
-
-
 _REGISTRATION = re.compile(
     r"\b(?:register|registration|rsvp|tickets?|sign[ -]?up|join online)\b",
     re.IGNORECASE,
 )
 
 
-def _registration_url(soup: BeautifulSoup, source_url: str) -> HttpUrl | None:
-    for anchor in soup.find_all("a"):
-        href = anchor.get("href")
-        if isinstance(href, str) and _REGISTRATION.search(_text(anchor)):
-            try:
-                return _safe_url(href, base=source_url)
-            except ValueError:
-                continue
-    return None
+def _links(html: str, source_url: HttpUrl) -> tuple[list[str], list[str], HttpUrl | None]:
+    tags: list[str] = []
+    audience: list[str] = []
+    registration = None
+    for anchor in BeautifulSoup(html, "html.parser").find_all("a", href=True):
+        href = str(anchor["href"])
+        label = _text(anchor)
+        url = urlsplit(href)
+        if url.hostname == "calendar.gatech.edu":
+            if url.path.startswith("/event/listings/"):
+                tags.append(label)
+            elif url.path.startswith("/event/invited-audience/"):
+                audience.append(label)
+        if registration is None and _REGISTRATION.search(label):
+            with suppress(ValueError):
+                registration = _safe_url(href, base=str(source_url))
+    return tags, audience, registration
 
 
 def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
@@ -146,17 +151,19 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
     source_url = _safe_url(item.findtext("link", ""))
     html = item.findtext("description", "")
     prefix, sections = _sections(html)
+
     starts_at, ends_at = _event_time(sections.get("Event time", ""))
     description = _description(prefix, sections)
-    soup = BeautifulSoup(html, "html.parser")
-    tags = _labels(soup, "/event/listings/")
+    tags, audience, registration = _links(html, source_url)
     venue = _leading_text(sections.get("Location", "")) or None
+
     free = any(tag.casefold() == "free" for tag in tags)
     price_status, price_details = cost_price(
         _leading_text(sections.get("Fee", "")),
         description,
         free_label="Listed as Free by Georgia Tech" if free else None,
     )
+
     content = EventContent(
         title=title,
         description=description,
@@ -167,10 +174,10 @@ def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
         region="gt",
         price_status=price_status,
         price_details=price_details,
-        audience=_labels(soup, "/event/invited-audience/"),
+        audience=audience,
         tags=tags,
         source_url=source_url,
-        registration_url=_registration_url(soup, str(source_url)),
+        registration_url=registration,
     )
     return ParsedEvent(external_id, content)
 

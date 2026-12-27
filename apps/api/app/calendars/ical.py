@@ -31,6 +31,7 @@ def _calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
     ends = _calendar_date(event, "DTEND")
     if starts is None:
         raise ValueError("Missing DTSTART")
+
     venue = calendar_text(event, "LOCATION")
     if communico_base:
         venue = venue.strip(" -")
@@ -40,11 +41,13 @@ def _calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
             if local_start.time() == time.min and local_end.time() == time(23, 59):
                 starts = local_start.date()
                 ends = local_end.date() + timedelta(days=1)
+
     status = calendar_text(event, "STATUS").upper()
     all_day = not isinstance(starts, datetime)
     end_date = None
     if all_day and (communico_base or not isinstance(ends, datetime)):
         end_date = ends or starts + timedelta(days=1)
+
     content = EventContent(
         title=calendar_text(event, "SUMMARY"),
         description=calendar_text(event, "DESCRIPTION"),
@@ -61,6 +64,7 @@ def _calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
         ),
         status="cancelled" if status == "CANCELLED" else "scheduled",
     )
+
     if uid is None:
         uid = calendar_text(event, "UID")
     return ParsedEvent(uid, content)
@@ -85,7 +89,6 @@ def parse_calendar_events(data: bytes, *, communico_base: str | None = None) -> 
     return result
 
 
-GSU_FEED_URL = "https://calendar.gsu.edu/calendar/1.ics"
 _COLLEGE_TEAM = re.compile(
     r"(?:Georgia State University|Kennesaw State University|Agnes Scott College) "
     r"(?:Men['’]s|Women['’]s|Football|Volleyball|Baseball|Softball|Beach Volleyball)\b",
@@ -132,7 +135,7 @@ async def collect_localist(
     *,
     window_start: datetime,
     window_end: datetime,
-    url: str = GSU_FEED_URL,
+    url: str,
 ) -> SourceCollection:
     data = await fetch_bytes(client, url)
     parsed = parse_calendar_events(data)

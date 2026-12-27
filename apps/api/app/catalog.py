@@ -7,13 +7,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models import ATLANTA, EventContent, LocationKind, PriceStatus, Region, SourceInput, Topic
 
+MAX_QUERY_LENGTH = 200
+MAX_SEARCH_DAYS = 90
 EXACT_FILTERS: tuple[LiteralString, ...] = ("region", "location_kind", "price_status")
 
 
 class EventFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    q: str | None = Field(default=None, max_length=200)
+    q: str | None = Field(default=None, max_length=MAX_QUERY_LENGTH)
     date_from: date = Field(default_factory=lambda: datetime.now(ATLANTA).date())
     date_to: date | None = None
     region: Region | None = None
@@ -39,8 +41,11 @@ class EventFilters(BaseModel):
 
     @model_validator(mode="after")
     def validate_window(self) -> Self:
-        if not 1 <= (self.end_date - self.date_from).days <= 90:
-            raise ValueError("date_to must be after date_from and no more than 90 days later")
+        days = (self.end_date - self.date_from).days
+        if not 1 <= days <= MAX_SEARCH_DAYS:
+            raise ValueError(
+                f"date_to must be after date_from and no more than {MAX_SEARCH_DAYS} days later"
+            )
         return self
 
 
@@ -60,6 +65,7 @@ class EventPage(BaseModel):
     has_more: bool
 
 
+_TEXT_QUERY = "websearch_to_tsquery('english', %(q)s)"
 _COLUMNS = sql.SQL(", ").join(map(sql.Identifier, EventResponse.model_fields))
 _SELECT = sql.SQL("SELECT {} FROM eventscout.event_cards WHERE ").format(_COLUMNS)
 
@@ -116,25 +122,26 @@ class EventRepository:
 
 
 def _ranking(filters: EventFilters) -> LiteralString:
-    rank = ""
+    order_by: LiteralString = "starts < %(window_start)s, starts, id"
     if filters.q:
-        rank = "ts_rank_cd(search_document, websearch_to_tsquery('english', %(q)s), 32) DESC,"
-    return f"ORDER BY {rank} starts < %(window_start)s, starts, id LIMIT %(page_size)s"
+        order_by = f"ts_rank_cd(search_document, {_TEXT_QUERY}, 32) DESC, {order_by}"
+    return f"ORDER BY {order_by} LIMIT %(page_size)s"
 
 
 def _where(filters: EventFilters) -> tuple[LiteralString, dict[str, Any]]:
+    values = filters.model_dump(exclude_none=True)
+    values["window_start"], values["window_end"] = filters.window()
+
     conditions: list[LiteralString] = [
         "status = 'scheduled'",
         "starts < %(window_end)s",
         "(ends > %(window_start)s OR starts >= %(window_start)s)",
     ]
+
     if filters.q:
-        conditions.append("search_document @@ websearch_to_tsquery('english', %(q)s)")
-    for name in EXACT_FILTERS:
-        if getattr(filters, name) is not None:
-            conditions.append(f"{name} = %({name})s")
+        conditions.append(f"search_document @@ {_TEXT_QUERY}")
+    conditions.extend(f"{name} = %({name})s" for name in EXACT_FILTERS if name in values)
     if filters.topic:
         conditions.append("%(topic)s = ANY(topics)")
-    values = filters.model_dump()
-    values["window_start"], values["window_end"] = filters.window()
+
     return " AND ".join(conditions), values

@@ -11,7 +11,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.assistant.graph import MAX_CARDS, Answer, Turn, build_graph
+from app.assistant.graph import MAX_CARDS, Turn, build_graph
 from app.assistant.intent import ChatContext, SearchState
 from app.models import ATLANTA
 from app.settings import Settings
@@ -66,50 +66,51 @@ def _sign_in_dependency(supabase_url: str | None) -> Callable[[BearerToken], Awa
     return signed_in
 
 
-async def _turn_events(
-    updates: AsyncIterable[dict[str, Turn]],
-) -> AsyncIterator[ServerSentEvent | Answer]:
-    async for update in updates:
-        for step in update.values():
-            if "answer" in step:
-                yield step["answer"]
-            elif "search" in step:
-                yield ServerSentEvent(event="status", data={"stage": "searching"})
-            elif "evidence" in step:
-                candidates = step["evidence"][:MAX_CARDS]
-                yield ServerSentEvent(event="results", data={"events": candidates})
-                yield ServerSentEvent(event="status", data={"stage": "writing"})
-
-
 def create_assistant_router(settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api")
     signed_in = _sign_in_dependency(settings.supabase_url)
     turn_slots = asyncio.Semaphore(2)
     graph = build_graph(settings)
 
+    async def run_graph(previous: SearchState | None, context: ChatContext) -> AsyncIterator[Turn]:
+        updates = graph.astream({"previous": previous}, context=context, stream_mode="updates")
+        async for update in updates:
+            for step in update.values():
+                yield step
+
     @router.post("/turns", response_class=EventSourceResponse, dependencies=[Depends(signed_in)])
     async def ask(request: TurnRequest) -> AsyncIterable[ServerSentEvent]:
         yield ServerSentEvent(event="status", data={"stage": "understanding"})
         today = datetime.now(ATLANTA).date()
         answer = None
+
         try:
             api_key = settings.openai_api_key
             async with turn_slots, AsyncOpenAI(api_key=api_key.get_secret_value()) as openai:
-                context = ChatContext(openai, settings.openai_model, request.message, today)
-                updates = graph.astream(
-                    {"previous": request.search}, context=context, stream_mode="updates"
+                context = ChatContext(
+                    openai=openai,
+                    model=settings.openai_model,
+                    message=request.message,
+                    today=today,
                 )
-                async for event in _turn_events(updates):
-                    if isinstance(event, Answer):
-                        answer = event
-                    else:
-                        yield event
+
+                async for step in run_graph(request.search, context):
+                    if "answer" in step:
+                        answer = step["answer"]
+                    elif "search" in step:
+                        yield ServerSentEvent(event="status", data={"stage": "searching"})
+                    elif "evidence" in step:
+                        candidates = step["evidence"][:MAX_CARDS]
+                        yield ServerSentEvent(event="results", data={"events": candidates})
+                        yield ServerSentEvent(event="status", data={"stage": "writing"})
+
                 if answer is None:
                     raise RuntimeError("Chat workflow ended without an answer")
         except Exception:
             logger.exception("Chat turn failed")
             yield ServerSentEvent(event="error", data={"message": _FAILED})
             return
+
         yield ServerSentEvent(event="answer", data=answer)
 
     return router

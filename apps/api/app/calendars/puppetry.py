@@ -27,11 +27,13 @@ def _performance(card: Tag) -> ParsedEvent:
     booking_id = re.fullmatch(r"/Booking/([A-Za-z0-9]{16,80})/?", urlsplit(booking).path)
     if booking_id is None:
         raise ValueError("Missing stable published booking identity")
+
     program = _link(card, "a.calendar-event-popover__secondary[href]")
     published = text(card, ".calendar-event-popover__date")
     starts_at = datetime.strptime(published, "%A, %B %d, %Y at %I:%M %p").replace(tzinfo=ATLANTA)
     summary = text(card, ".calendar-event-popover__summary")
     picture = card.select_one("img")
+
     content = EventContent(
         title=text(card, "h3"),
         description=f"Program dates: {summary}" if summary else "",

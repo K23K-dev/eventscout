@@ -7,10 +7,8 @@ from typing import Any, Literal, Self
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, model_validator
 
-from app.catalog import EventFilters
+from app.catalog import MAX_QUERY_LENGTH, MAX_SEARCH_DAYS, EventFilters
 from app.models import Region
-
-MAX_QUERY_LENGTH = 200
 
 INSTRUCTIONS = """\
 You turn messages about finding events around Georgia Tech and Atlanta into a search.
@@ -53,8 +51,11 @@ class SearchState(BaseModel):
 
     @model_validator(mode="after")
     def cap_window(self) -> Self:
-        last_allowed = self.date_from + timedelta(days=89)
-        self.date_to = min(max(self.date_to, self.date_from), last_allowed)
+        last_allowed = self.date_from + timedelta(days=MAX_SEARCH_DAYS - 1)
+        if self.date_to < self.date_from:
+            self.date_to = self.date_from
+        elif self.date_to > last_allowed:
+            self.date_to = last_allowed
         return self
 
     def filters(self) -> EventFilters:

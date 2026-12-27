@@ -1,6 +1,7 @@
 import json
 import re
-from datetime import datetime, timedelta
+from collections.abc import Iterator
+from datetime import date, datetime, timedelta
 from html import unescape
 from typing import Any
 from urllib.parse import urljoin
@@ -80,6 +81,7 @@ def _parse_detail(html: bytes, url: str, default_venue: str, result: SourceColle
     title = text(soup, "h1")
     schema = _event_schema(soup)
     description = text(soup, ".event_description") or text(schema.get("description"))
+
     venue = default_venue
     cost = ""
     for item in soup.select("li.item"):
@@ -88,11 +90,13 @@ def _parse_detail(html: bytes, url: str, default_venue: str, result: SourceColle
             venue = text(item).removeprefix(label).strip() or venue
         elif label.casefold() in {"ticket prices", "ticket price", "price"}:
             cost = text(item).removeprefix(label).strip()
+
     price_status, price_details = cost_price(cost) if cost else described_price(description)
     showings = soup.select("[data-showing-id], [id^='showing_']")
     performer = schema.get("performer")
     is_sports_team = isinstance(performer, dict) and performer.get("@type") == "SportsTeam"
     event_cancelled = schema.get("eventStatus") == "https://schema.org/EventCancelled"
+    picture = image_url(schema.get("image"))
 
     result.records_seen += len(showings)
     for showing in showings:
@@ -101,14 +105,17 @@ def _parse_detail(html: bytes, url: str, default_venue: str, result: SourceColle
         with result.issue_if_fails(f"{url} showing {showing_id}"):
             if not showing_id.isdigit():
                 raise ValueError("Missing stable showing ID")
+
             starts_at = _showing_start(showing)
             if starts_at is None:
                 continue
             ends_at = _showing_end(schema, starts_at) if len(showings) == 1 else None
+
             ticket = showing.select_one("a.tickets[href]")
             cancelled = event_cancelled or any(
                 _CANCELLED.fullmatch(label) for label in showing.stripped_strings
             )
+
             content = EventContent(
                 title=title,
                 description=description,
@@ -123,8 +130,29 @@ def _parse_detail(html: bytes, url: str, default_venue: str, result: SourceColle
                 registration_url=_url(ticket.get("href"), url) if ticket else None,
                 status="cancelled" if cancelled else "scheduled",
             )
-            picture = image_url(schema.get("image"))
             result.events.append(ParsedEvent(f"showing:{showing_id}", content, image_url=picture))
+
+
+def _detail_urls(
+    data: bytes,
+    origin: str,
+    first_day: date,
+    last_day: date,
+) -> Iterator[str]:
+    calendar = json.loads(data)
+    if not isinstance(calendar, dict):
+        return
+
+    for day, markup in calendar.items():
+        event_date = datetime.strptime(day, "%m-%d-%Y").date()
+        if not first_day <= event_date <= last_day:
+            continue
+
+        document = BeautifulSoup(markup, "html.parser")
+        for anchor in document.select("h3 a[href]"):
+            detail = _url(anchor.get("href"), origin)
+            if "/events/detail/" in (detail.path or ""):
+                yield str(detail)
 
 
 async def collect(
@@ -137,9 +165,9 @@ async def collect(
 ) -> SourceCollection:
     result = SourceCollection()
     origin = urljoin(calendar_url, "/")
-    first_day, last_day = (
-        moment.astimezone(ATLANTA).date() for moment in (window_start, window_end)
-    )
+    first_day = window_start.astimezone(ATLANTA).date()
+    last_day = window_end.astimezone(ATLANTA).date()
+
     urls: set[str] = set()
     for month in months(window_start, window_end):
         with result.issue_if_fails(f"{month:%B %Y} calendar"):
@@ -148,18 +176,8 @@ async def collect(
                 f"{origin}events/calendar/{month.year}/{month.month}",
                 params={"v": "2", "detail_partial": "events/partials/calendar_detail"},
             )
-            calendar = json.loads(data)
-            if not isinstance(calendar, dict):
-                continue
-            for day, markup in calendar.items():
-                event_date = datetime.strptime(day, "%m-%d-%Y").date()
-                if not first_day <= event_date <= last_day:
-                    continue
-                document = BeautifulSoup(markup, "html.parser")
-                for anchor in document.select("h3 a[href]"):
-                    detail = _url(anchor.get("href"), origin)
-                    if "/events/detail/" in (detail.path or ""):
-                        urls.add(str(detail))
+            urls.update(_detail_urls(data, origin, first_day, last_day))
+
     ordered = sorted(urls)
     pages = await fetch_pages(client, ordered, parse=bytes, delay=0.5)
     for url, page in zip(ordered, pages, strict=True):

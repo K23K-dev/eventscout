@@ -47,8 +47,10 @@ async def _summarize_one(
             )
         except ValueError:
             return None
+
     if (result := response.output_parsed) is None:
         return None
+
     summary = " ".join(result.summary.split())
     topics = list(dict.fromkeys(result.topics))
     if not 0 < len(summary) <= 300 or not 0 < len(topics) <= 3:
@@ -65,11 +67,13 @@ async def summarize(
     semaphore = asyncio.Semaphore(8)
     requests = (_summarize_one(openai, model, listing, semaphore) for listing in listings.values())
     results = await asyncio.gather(*requests, return_exceptions=True)
+
     summaries = {
         content_hash: result
         for content_hash, result in zip(listings, results, strict=True)
         if isinstance(result, Enrichment)
     }
+
     if summaries:
         async with connection.transaction(), connection.cursor() as insert:
             await insert.executemany(
@@ -81,6 +85,7 @@ async def summarize(
                     for key, result in summaries.items()
                 ],
             )
+
     for result in results:
         if isinstance(result, BaseException):
             raise result

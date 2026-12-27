@@ -122,20 +122,23 @@ def _plan_batch(jobs: list[dict[str, Any]], now: datetime) -> _Batch:
 
 
 async def _write_vectors(
-    openai: AsyncOpenAI, index: AsyncIndex, batch: _Batch, generated: dict[str, Enrichment]
+    openai: AsyncOpenAI,
+    index: AsyncIndex,
+    batch: _Batch,
+    generated: dict[str, Enrichment],
 ) -> None:
     if batch.upserts:
         response = await openai.embeddings.create(
             model=EMBEDDING_MODEL,
             input=[item.embedding_text(generated) for item in batch.upserts],
         )
-        await index.documents.upsert(
-            namespace=NAMESPACE,
-            documents=[
-                item.document(vector.embedding)
-                for item, vector in zip(batch.upserts, response.data, strict=True)
-            ],
-        )
+
+        documents = [
+            item.document(vector.embedding)
+            for item, vector in zip(batch.upserts, response.data, strict=True)
+        ]
+        await index.documents.upsert(namespace=NAMESPACE, documents=documents)
+
     if batch.removals:
         await index.documents.delete(namespace=NAMESPACE, ids=batch.removals)
 
@@ -150,6 +153,7 @@ async def run_indexing(settings: Settings) -> IndexReport:
     ):
         while jobs := await _next_batch(connection):
             batch = _plan_batch(jobs, datetime.now(UTC))
+
             try:
                 generated = await summarize(
                     connection, openai, settings.openai_model, batch.unsummarized
@@ -167,6 +171,7 @@ async def run_indexing(settings: Settings) -> IndexReport:
                    WHERE id = ANY(%s)""",
                 ([job["job_id"] for job in jobs],),
             )
+
             report.embedded += len(batch.upserts)
             report.removed += len(batch.removals)
             logger.info("Indexed %s events, %s new summaries", report.embedded, report.enriched)

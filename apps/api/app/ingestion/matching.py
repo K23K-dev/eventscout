@@ -33,19 +33,21 @@ def _label(value: str) -> str:
 
 def _url(value: str) -> str:
     parts = urlsplit(value)
-    query = sorted(
-        (key, value)
-        for key, value in parse_qsl(parts.query, keep_blank_values=True)
-        if not key.casefold().startswith("utm_") and key.casefold() not in {"fbclid", "gclid"}
-    )
-    return urlunsplit(
-        ("https", parts.netloc.casefold(), parts.path.rstrip("/"), urlencode(query), "")
-    )
+    params = []
+    for name, param in parse_qsl(parts.query, keep_blank_values=True):
+        key = name.casefold()
+        if key.startswith("utm_") or key in {"fbclid", "gclid"}:
+            continue
+        params.append((name, param))
+
+    query = urlencode(sorted(params))
+    return urlunsplit(("https", parts.netloc.casefold(), parts.path.rstrip("/"), query, ""))
 
 
 def _keys(item: Observation, stored: StoredEvents) -> Iterator[tuple[str, ...]]:
     if found := stored.get(item.key):
         yield "stored-event", str(found.event_id)
+
     content = item.event.content
     if content.all_day:
         when = f"{content.timezone}:{content.start_date}"
@@ -53,19 +55,23 @@ def _keys(item: Observation, stored: StoredEvents) -> Iterator[tuple[str, ...]]:
         when = str(content.starts_at)
     else:
         return
+
     title = _label(content.title)
     if not item.event.source_url_is_collection:
         url = _url(str(content.source_url))
         yield "source-url", url, when
         yield "registration", url, title, when
+
     if content.registration_url is not None:
         yield "registration", _url(str(content.registration_url)), title, when
+
     if content.venue and content.location_kind == "in_person":
-        full = _label(content.venue)
-        yield "source-title-venue", str(item.source_id), title, when, full
+        full_venue = _label(content.venue)
+        yield "source-title-venue", str(item.source_id), title, when, full_venue
+
         building = _label(content.venue.split(",", 1)[0])
         if len(building.split()) >= 3:
-            venue = full if content.has_room else building
+            venue = full_venue if content.has_room else building
             yield "title-venue", title, when, venue
 
 

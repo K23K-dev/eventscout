@@ -58,14 +58,25 @@ def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
     event = _Event.model_validate(raw)
     fields = {field.label.casefold().strip(): field.value for field in event.customFields}
     description = text(event.description)
+
     begins = datetime.fromisoformat(event.startDateTime + event.startTimeZoneOffset)
     finishes = datetime.fromisoformat(event.endDateTime + event.endTimeZoneOffset)
+
+    starts_at = ends_at = None
     start_date = end_date = None
     if event.allDay:
-        local_start, local_end = begins.astimezone(ATLANTA), finishes.astimezone(ATLANTA)
-        if local_start.time() != time.min or local_end.time() != time.min or finishes == begins:
+        local_start = begins.astimezone(ATLANTA)
+        local_end = finishes.astimezone(ATLANTA)
+        both_midnight = local_start.time() == time.min and local_end.time() == time.min
+        if not both_midnight or finishes == begins:
             raise ValueError("All-day events need distinct midnight date boundaries")
-        start_date, end_date = local_start.date(), local_end.date()
+
+        start_date = local_start.date()
+        end_date = local_end.date()
+    else:
+        starts_at = begins
+        ends_at = finishes if finishes != begins else None
+
     registration = event.signUpUrl or fields.get("registration / r.s.v.p. link", "")
     price_status, price_details = _price(
         text(fields.get("cost", "")), event.requiresPayment, description
@@ -78,8 +89,8 @@ def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
     content = EventContent(
         title=text(event.title),
         description=description,
-        starts_at=None if event.allDay else begins,
-        ends_at=None if event.allDay or finishes == begins else finishes,
+        starts_at=starts_at,
+        ends_at=ends_at,
         all_day=event.allDay,
         start_date=start_date,
         end_date=end_date,
