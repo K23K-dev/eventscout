@@ -1,6 +1,6 @@
 import { MapPin } from 'lucide-react'
 import { createElement, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { cn } from '@/utils/cn'
 import type { Event } from '@/lib/api'
 import { locationLabels, whenLabel } from '@/utils/format'
@@ -20,7 +20,6 @@ function PriceBadge({ event, className }: { event: Event; className?: string }) 
   if (!price) return null
   return (
     <Badge
-      variant="outline"
       className={cn(
         event.price_status === 'free'
           ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
@@ -35,7 +34,7 @@ function PriceBadge({ event, className }: { event: Event; className?: string }) 
 
 export function TopicBadge({ topic, className }: { topic: Topic; className?: string }) {
   return (
-    <Badge variant="outline" className={cn('gap-1 font-normal text-muted-foreground', className)}>
+    <Badge className={cn('gap-1 font-normal text-muted-foreground', className)}>
       {createElement(topic.icon, { style: { color: topic.color }, 'aria-hidden': true })}
       {topic.label}
     </Badge>
@@ -90,7 +89,22 @@ function Venue({ event }: { event: Event }) {
   )
 }
 
-export function EventTile({ event, backTo }: { event: Event; backTo: string }) {
+function EventTitle({ event, className }: { event: Event; className: string }) {
+  const { pathname, search } = useLocation()
+  return (
+    <h3 className={cn('text-sm leading-5 font-medium', className)}>
+      <Link
+        className="after:absolute after:inset-0 focus-visible:outline-none"
+        to={`/events/${event.id}`}
+        state={{ backTo: pathname + search }}
+      >
+        {event.title}
+      </Link>
+    </h3>
+  )
+}
+
+export function EventTile({ event }: { event: Event }) {
   const [now] = useState(Date.now)
   return (
     <article className="relative flex flex-col overflow-hidden rounded-lg border bg-card transition-colors hover:border-primary/40 has-[a:focus-visible]:ring-[3px] has-[a:focus-visible]:ring-ring/50">
@@ -103,15 +117,7 @@ export function EventTile({ event, backTo }: { event: Event; backTo: string }) {
       </div>
       <div className="flex flex-1 flex-col p-3.5">
         <p className="text-xs font-medium text-primary tabular-nums">{whenLabel(event, now)}</p>
-        <h3 className="mt-1 line-clamp-2 text-sm leading-5 font-medium">
-          <Link
-            className="after:absolute after:inset-0 focus-visible:outline-none"
-            to={`/events/${event.id}`}
-            state={{ backTo }}
-          >
-            {event.title}
-          </Link>
-        </h3>
+        <EventTitle event={event} className="mt-1 line-clamp-2" />
         <div className="mt-auto pt-2">
           <Venue event={event} />
         </div>
@@ -120,15 +126,7 @@ export function EventTile({ event, backTo }: { event: Event; backTo: string }) {
   )
 }
 
-export function EventCard({
-  event,
-  backTo,
-  number,
-}: {
-  event: Event
-  backTo: string
-  number?: number
-}) {
+export function EventCard({ event, number }: { event: Event; number?: number }) {
   const [now] = useState(Date.now)
   return (
     <article className="relative flex min-w-0 items-start gap-3 rounded-lg border bg-card p-3 transition-colors hover:bg-accent/40 has-[a:focus-visible]:ring-[3px] has-[a:focus-visible]:ring-ring/50">
@@ -142,15 +140,7 @@ export function EventCard({
           )}
           {whenLabel(event, now)}
         </p>
-        <h3 className="mt-0.5 text-sm leading-5 font-medium">
-          <Link
-            className="after:absolute after:inset-0 focus-visible:outline-none"
-            to={`/events/${event.id}`}
-            state={{ backTo }}
-          >
-            {event.title}
-          </Link>
-        </h3>
+        <EventTitle event={event} className="mt-0.5" />
         <div className="mt-1">
           <Venue event={event} />
         </div>

@@ -18,6 +18,32 @@ from pydantic import (
 ATLANTA = ZoneInfo("America/New_York")
 UtcDatetime = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
 
+Topic = Literal[
+    "music",
+    "theater",
+    "dance",
+    "comedy",
+    "film",
+    "visual art",
+    "books and writing",
+    "talks and lectures",
+    "classes and workshops",
+    "technology",
+    "science",
+    "business and networking",
+    "careers",
+    "sports",
+    "fitness and wellness",
+    "outdoors and nature",
+    "volunteering",
+    "family and kids",
+    "food and drink",
+    "community and culture",
+    "faith",
+    "student life",
+    "health",
+]
+
 
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)

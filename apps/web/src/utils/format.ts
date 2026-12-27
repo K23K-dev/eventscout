@@ -38,8 +38,6 @@ export function addDays(date: string, days: number) {
 function isDate(value: string | null): value is string {
   return (
     !!value &&
-    value >= '1900-01-01' &&
-    value <= '2100-04-01' &&
     /^\d{4}-\d{2}-\d{2}$/.test(value) &&
     !Number.isNaN(Date.parse(`${value}T12:00:00Z`)) &&
     addDays(value, 0) === value

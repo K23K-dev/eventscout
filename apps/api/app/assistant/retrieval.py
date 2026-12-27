@@ -9,10 +9,10 @@ from openai import AsyncOpenAI, OpenAIError
 from pinecone import AsyncIndex, DenseVectorQuery, PineconeError
 
 from app.assistant.intent import SearchState
-from app.events.models import EventFilters, EventResponse
 from app.events.repository import EventRepository
-from app.ingestion.indexing import EMBEDDING_MODEL, NAMESPACE
+from app.events.schemas import EventFilters, EventResponse
 from app.models import ATLANTA
+from app.settings import EMBEDDING_MODEL, NAMESPACE
 
 logger = logging.getLogger(__name__)
 

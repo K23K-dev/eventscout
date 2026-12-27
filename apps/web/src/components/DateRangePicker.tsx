@@ -1,11 +1,35 @@
-import { CalendarDays } from 'lucide-react'
+import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
-import type { DateRange } from 'react-day-picker'
+import { DayButton, DayPicker, type DateRange, type CustomComponents } from 'react-day-picker'
 import { cn } from '@/utils/cn'
 import { addDays, dateRange } from '@/utils/format'
-import { Button } from '@/components/ui/button'
-import { Calendar } from '@/components/ui/calendar'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+
+const navButton = cn(buttonVariants({ variant: 'ghost' }), 'size-8 p-0 select-none')
+const dayButton = cn(
+  buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
+  'flex aspect-square size-auto w-full min-w-8 flex-col gap-1 leading-none font-normal',
+  'group-data-[focused=true]/day:relative group-data-[focused=true]/day:z-10 group-data-[focused=true]/day:border-ring group-data-[focused=true]/day:ring-[3px] group-data-[focused=true]/day:ring-ring/50',
+  'data-[endpoint=true]:bg-primary data-[endpoint=true]:text-primary-foreground dark:hover:text-accent-foreground',
+  'data-[middle=true]:rounded-none data-[middle=true]:bg-accent data-[middle=true]:text-accent-foreground',
+)
+
+const calendarComponents: Partial<CustomComponents> = {
+  Chevron: ({ orientation }) =>
+    orientation === 'left' ? (
+      <ChevronLeft className="size-4" />
+    ) : (
+      <ChevronRight className="size-4" />
+    ),
+  DayButton: props => (
+    <DayButton
+      {...props}
+      data-endpoint={props.modifiers.selected && !props.modifiers.range_middle}
+      data-middle={props.modifiers.range_middle}
+    />
+  ),
+}
 
 const toDate = (day: string) => new Date(`${day}T00:00:00`)
 const toDay = (date: Date) =>
@@ -42,13 +66,36 @@ export function DateRangePicker({
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-auto p-0">
-        <Calendar
+        <DayPicker
           mode="range"
           resetOnSelect
+          showOutsideDays
           selected={range}
           onSelect={setRange}
           defaultMonth={from}
-          numberOfMonths={1}
+          components={calendarComponents}
+          classNames={{
+            root: 'w-fit p-3',
+            months: 'relative flex flex-col gap-4 md:flex-row',
+            month: 'flex w-full flex-col gap-4',
+            nav: 'absolute inset-x-0 top-0 flex w-full items-center justify-between gap-1',
+            button_previous: navButton,
+            button_next: navButton,
+            month_caption: 'flex h-8 w-full items-center justify-center px-8',
+            caption_label: 'text-sm font-medium select-none',
+            month_grid: 'w-full border-collapse',
+            weekdays: 'flex',
+            weekday:
+              'flex-1 rounded-md text-[0.8rem] font-normal text-muted-foreground select-none',
+            week: 'mt-2 flex w-full',
+            day: 'group/day relative aspect-square h-full w-full p-0 text-center select-none [&:last-child[data-selected=true]_button]:rounded-r-md [&:first-child[data-selected=true]_button]:rounded-l-md',
+            day_button: dayButton,
+            range_start: 'rounded-l-md bg-accent',
+            range_end: 'rounded-r-md bg-accent',
+            range_middle: 'rounded-none',
+            today: 'rounded-md bg-accent text-accent-foreground data-[selected=true]:rounded-none',
+            outside: 'text-muted-foreground aria-selected:text-muted-foreground',
+          }}
         />
         <div className="flex items-center justify-between gap-3 border-t px-3 py-2.5">
           <p className={cn('text-xs', tooLong ? 'text-destructive' : 'text-muted-foreground')}>

@@ -97,38 +97,19 @@ export function Ask() {
       ...current,
       exchanges: [...current.exchanges.filter(item => item.answer), exchange],
     }))
-    const show = (changes: Partial<Exchange>) => {
+    const show = (changes: Partial<Exchange>, search?: unknown) => {
       exchange = { ...exchange, ...changes }
       saveChat(key, current => ({
-        ...current,
+        search: search === undefined ? current.search : search,
         exchanges: current.exchanges.map(item => (item.id === exchange.id ? exchange : item)),
       }))
     }
     try {
       await askEvents({ message: text, search: chat.search }, event => {
-        switch (event.type) {
-          case 'status':
-            show({ stage: event.stage })
-            break
-          case 'results':
-            show({ results: event.events })
-            break
-          case 'answer':
-            saveChat(key, current => ({ ...current, search: event.search }))
-            show({
-              results: [],
-              answer: {
-                reply: event.reply,
-                cards: event.cards,
-                clarification: event.clarification,
-                note: event.note,
-              },
-            })
-            break
-          case 'error':
-            show({ error: event.message })
-            break
-        }
+        if (event.type === 'status' && event.stage !== exchange.stage) show({ stage: event.stage })
+        if (event.type === 'results') show({ results: event.events })
+        if (event.type === 'answer') show({ results: [], answer: event }, event.search)
+        if (event.type === 'error') show({ error: event.message })
       })
       if (!exchange.answer && !exchange.error) {
         show({ error: 'The connection dropped before the answer finished.' })
@@ -222,7 +203,7 @@ export function Ask() {
             <Message text={exchange.message} />
             <Reply>
               {exchange.answer ? (
-                <Answer id={exchange.id} answer={exchange.answer} backTo="/ask" />
+                <Answer id={exchange.id} answer={exchange.answer} />
               ) : !answering(exchange) ? (
                 <div
                   role="alert"
@@ -245,7 +226,7 @@ export function Ask() {
                       <p className="mb-2 text-xs text-muted-foreground">Possible matches</p>
                       <div className="grid grid-cols-1 gap-2 opacity-60">
                         {exchange.results.map(event => (
-                          <EventCard key={event.id} event={event} backTo="/ask" />
+                          <EventCard key={event.id} event={event} />
                         ))}
                       </div>
                     </div>

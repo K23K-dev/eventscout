@@ -12,8 +12,8 @@ from pydantic import BaseModel, Field
 
 from app.assistant.intent import SearchIntent, SearchState, parse_intent, structured
 from app.assistant.retrieval import search_events
-from app.events.models import EventResponse
 from app.events.repository import EventRepository
+from app.events.schemas import EventResponse
 from app.models import ATLANTA
 
 logger = logging.getLogger(__name__)
@@ -125,22 +125,13 @@ def _describe_search(search: SearchState) -> dict[str, Any]:
 
 
 def _evidence(number: int, event: EventResponse) -> dict[str, Any]:
-    price = (
-        event.price_details
-        or {
-            "free": "free",
-            "paid": "paid; amount not listed",
-            "conditional": "depends; see the listing",
-            "unknown": "not listed",
-        }[event.price_status]
-    )
     fields: dict[str, Any] = {
         "n": number,
         "title": event.title,
         "when": _when(event),
         "where": event.venue or ("online" if event.location_kind == "online" else "not listed"),
         "format": event.location_kind.replace("_", " "),
-        "price": price,
+        "price": event.price_details or event.price_status,
         "who_can_attend": ", ".join(event.audience) or "not listed",
         "about": event.description[:600],
         "published_by": event.sources[0].publisher if event.sources else None,

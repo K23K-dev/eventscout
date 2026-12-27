@@ -1,7 +1,6 @@
 import asyncio
 import re
-from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from html import unescape
 from typing import Literal
 from urllib.parse import urljoin
@@ -11,9 +10,10 @@ from bs4 import BeautifulSoup, Tag
 from dateutil import parser
 from dateutil.rrule import MONTHLY, rrule
 from icalendar import Calendar, Event
+from pydantic import HttpUrl
 
 from app.ingestion.records import ParsedEvent, SourceCollection
-from app.models import ATLANTA
+from app.models import ATLANTA, EventContent
 
 LocationKind = Literal["in_person", "online", "hybrid", "unknown"]
 PriceStatus = Literal["free", "paid", "conditional", "unknown"]
@@ -132,15 +132,57 @@ def calendar_text(event: Event, key: str) -> str:
     return str(value).strip() if value is not None else ""
 
 
-def calendar_date(event: Event, key: str) -> date | None:
+def _calendar_date(event: Event, key: str) -> date | None:
     value: object = event.decoded(key) if key in event else None
     return value if isinstance(value, date) else None
 
 
-def calendar_categories(event: Event) -> list[str]:
+def _calendar_categories(event: Event) -> list[str]:
     categories = event.get("CATEGORIES")
     groups = categories if isinstance(categories, list) else [categories] if categories else []
     return sorted({str(value).strip() for group in groups for value in group.cats if str(value)})
+
+
+def _calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
+    uid = calendar_text(event, "UID") if communico_base else None
+    starts = _calendar_date(event, "DTSTART")
+    ends = _calendar_date(event, "DTEND")
+    if starts is None:
+        raise ValueError("Missing DTSTART")
+    venue = calendar_text(event, "LOCATION")
+    if communico_base:
+        venue = venue.strip(" -")
+        # Communico also represents all-day events as midnight through 23:59.
+        if (
+            isinstance(starts, datetime)
+            and isinstance(ends, datetime)
+            and starts.astimezone(ATLANTA).time() == time.min
+            and ends.astimezone(ATLANTA).time() == time(23, 59)
+        ):
+            starts = starts.astimezone(ATLANTA).date()
+            ends = ends.astimezone(ATLANTA).date() + timedelta(days=1)
+    status = calendar_text(event, "STATUS").upper()
+    all_day = not isinstance(starts, datetime)
+    end_date = None
+    if all_day and (communico_base or not isinstance(ends, datetime)):
+        end_date = ends or starts + timedelta(days=1)
+    content = EventContent(
+        title=calendar_text(event, "SUMMARY"),
+        description=calendar_text(event, "DESCRIPTION"),
+        starts_at=starts if isinstance(starts, datetime) else None,
+        ends_at=ends if isinstance(ends, datetime) else None,
+        all_day=all_day,
+        start_date=starts if all_day else None,
+        end_date=end_date,
+        venue=venue or None,
+        location_kind=location_kind(venue),
+        tags=_calendar_categories(event),
+        source_url=HttpUrl(
+            f"{communico_base}/event/{uid}" if communico_base else calendar_text(event, "URL")
+        ),
+        status="cancelled" if status == "CANCELLED" else "scheduled",
+    )
+    return ParsedEvent(uid if uid is not None else calendar_text(event, "UID"), content)
 
 
 def calendar_events(data: bytes) -> list[Event]:
@@ -152,12 +194,12 @@ def calendar_events(data: bytes) -> list[Event]:
 
 
 def parse_calendar_events(
-    components: list[Event], parse_event: Callable[[Event], ParsedEvent]
+    components: list[Event], *, communico_base: str | None = None
 ) -> SourceCollection:
     result = SourceCollection(records_seen=len(components))
     for part in components:
         with result.issue_if_fails(str(part.get("UID", "")) or None):
             if any(key in part for key in ("RRULE", "RDATE", "EXDATE", "RECURRENCE-ID")):
                 raise ValueError("Unexpanded calendar recurrence is unsupported")
-            result.events.append(parse_event(part))
+            result.events.append(_calendar_event(part, communico_base))
     return result

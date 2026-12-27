@@ -1,25 +1,20 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, Search, X } from 'lucide-react'
-import { createElement, useRef, type FormEvent, type ReactNode } from 'react'
+import { useRef, type FormEvent, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { cn } from '@/utils/cn'
 import { fetchEvents } from '@/lib/api'
 import { DateRangePicker } from '@/components/DateRangePicker'
 import { EventTile } from '@/components/EventCard'
+import { TopicSelect } from '@/components/TopicSelect'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Toggle } from '@/components/ui/toggle'
 import { dateRange, dateWindow } from '@/utils/format'
-import { topics } from '@/utils/topics'
 
 const filterKeys = ['q', 'date_from', 'date_to', 'region', 'price_status', 'topic', 'page']
+const toggleFilters = [
+  { key: 'price_status', value: 'free', label: 'Free' },
+  { key: 'region', value: 'gt', label: 'Georgia Tech' },
+]
 
 export function Discover() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -35,16 +30,13 @@ export function Discover() {
     queryFn: ({ signal }) => fetchEvents(params, signal),
   })
   const { start, end } = dateWindow(params)
-  const currentSearch = searchParams.toString() ? `?${searchParams}` : ''
   const hasFilters = filterKeys.some(key => key !== 'page' && params.has(key))
   const keywords = params.get('q') || ''
-  const free = params.get('price_status') === 'free'
-  const campus = params.get('region') === 'gt'
   const topic = params.get('topic')
 
   function apply(values: Record<string, string>) {
     const next = new URLSearchParams(searchParams)
-    next.delete('page')
+    if (values.page === undefined) next.delete('page')
     for (const [key, value] of Object.entries(values)) {
       if (value.trim()) next.set(key, value.trim())
       else next.delete(key)
@@ -56,13 +48,6 @@ export function Discover() {
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     apply({ q: String(new FormData(event.currentTarget).get('q') || '') })
-  }
-
-  function goToPage(page: number) {
-    const next = new URLSearchParams(searchParams)
-    next.set('page', String(page))
-    setSearchParams(next)
-    focusResults()
   }
 
   function reset() {
@@ -130,41 +115,23 @@ export function Discover() {
           custom={params.has('date_from') || params.has('date_to')}
           apply={(from, until) => apply({ date_from: from, date_to: until })}
         />
-        <Toggle
-          variant="outline"
-          size="sm"
-          className="px-3 data-[state=on]:text-primary"
-          pressed={free}
-          onPressedChange={on => apply({ price_status: on ? 'free' : '' })}
-        >
-          Free
-        </Toggle>
-        <Toggle
-          variant="outline"
-          size="sm"
-          className="px-3 data-[state=on]:text-primary"
-          pressed={campus}
-          onPressedChange={on => apply({ region: on ? 'gt' : '' })}
-        >
-          Georgia Tech
-        </Toggle>
-        <Select
-          value={topic ?? 'any'}
-          onValueChange={value => apply({ topic: value === 'any' ? '' : value })}
-        >
-          <SelectTrigger size="sm" aria-label="Topic" className={cn(topic && 'text-primary')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="any">All topics</SelectItem>
-            {Object.entries(topics).map(([key, item]) => (
-              <SelectItem key={key} value={key}>
-                {createElement(item.icon, { style: { color: item.color }, 'aria-hidden': true })}
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {toggleFilters.map(({ key, value, label }) => {
+          const pressed = params.get(key) === value
+          return (
+            <Button
+              key={key}
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-w-8 border border-input bg-transparent shadow-xs transition-[color,box-shadow] aria-pressed:bg-accent aria-pressed:text-primary dark:hover:bg-accent"
+              aria-pressed={pressed}
+              onClick={() => apply({ [key]: pressed ? '' : value })}
+            >
+              {label}
+            </Button>
+          )
+        })}
+        <TopicSelect topic={topic} onChange={topic => apply({ topic })} />
       </div>
 
       <section className="mt-8" aria-labelledby="results-heading" aria-busy={query.isFetching}>
@@ -212,7 +179,7 @@ export function Discover() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => (query.data.total > 0 ? goToPage(1) : reset())}
+              onClick={() => (query.data.total > 0 ? apply({ page: '1' }) : reset())}
             >
               {query.data.total > 0 ? 'Go to first page' : 'Show all events'}
             </Button>
@@ -221,7 +188,7 @@ export function Discover() {
           <>
             <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {query.data.items.map(event => (
-                <EventTile key={event.id} event={event} backTo={`/${currentSearch}`} />
+                <EventTile key={event.id} event={event} />
               ))}
             </div>
             <nav className="mt-8 flex items-center justify-between gap-3" aria-label="Event pages">
@@ -229,7 +196,7 @@ export function Discover() {
                 variant="outline"
                 size="sm"
                 disabled={query.data.page <= 1}
-                onClick={() => goToPage(query.data.page - 1)}
+                onClick={() => apply({ page: String(query.data.page - 1) })}
               >
                 <ArrowLeft aria-hidden="true" /> Previous
               </Button>
@@ -241,7 +208,7 @@ export function Discover() {
                 variant="outline"
                 size="sm"
                 disabled={!query.data.has_more}
-                onClick={() => goToPage(query.data.page + 1)}
+                onClick={() => apply({ page: String(query.data.page + 1) })}
               >
                 Next <ArrowRight aria-hidden="true" />
               </Button>

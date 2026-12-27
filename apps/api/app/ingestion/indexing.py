@@ -10,12 +10,9 @@ from psycopg import AsyncConnection
 
 from app.ingestion.enrichment import PROMPT_VERSION, summarize
 from app.models import EventContent
-from app.settings import Settings
+from app.settings import EMBEDDING_MODEL, NAMESPACE, Settings
 
 logger = logging.getLogger(__name__)
-
-EMBEDDING_MODEL = "text-embedding-3-small"
-NAMESPACE = "events"
 
 
 @dataclass

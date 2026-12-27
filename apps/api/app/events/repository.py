@@ -4,7 +4,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from app.events.models import EventFilters, EventPage, EventResponse
+from app.events.schemas import EventFilters, EventPage, EventResponse
 from app.models import ATLANTA
 
 

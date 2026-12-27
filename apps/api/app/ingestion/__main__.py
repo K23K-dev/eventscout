@@ -1,4 +1,3 @@
-import argparse
 import asyncio
 import json
 import logging
@@ -9,7 +8,6 @@ from typing import Any
 
 from app.ingestion.importer import run_import
 from app.ingestion.indexing import run_indexing
-from app.ingestion.sources import SOURCES
 from app.settings import Settings
 
 
@@ -25,18 +23,8 @@ def _stage[T](name: str, work: Coroutine[Any, Any, T]) -> T | None:
 def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
     logging.getLogger("app").setLevel(logging.INFO)
-    parser = argparse.ArgumentParser(
-        description="Import GT and Atlanta calendar events, then summarize and index them."
-    )
-    parser.add_argument(
-        "--source",
-        action="append",
-        choices=list(SOURCES),
-        help="import one calendar; repeat to select several (default: all calendars)",
-    )
-    args = parser.parse_args()
     settings = Settings()
-    imported = _stage("Import", run_import(settings, source_names=args.source))
+    imported = _stage("Import", run_import(settings))
     indexed = _stage("Indexing", run_indexing(settings))
     stages = {"import": imported, "index": indexed}
     report = {name: asdict(result) if result else None for name, result in stages.items()}

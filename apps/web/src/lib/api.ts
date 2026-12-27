@@ -3,12 +3,6 @@ import { accessToken } from '@/lib/auth'
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
 const apiBaseUrl = (configuredBaseUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '')
 
-export interface EventSource {
-  slug: string
-  publisher: string
-  url: string
-}
-
 export interface Event {
   id: string
   title: string
@@ -27,7 +21,7 @@ export interface Event {
   source_url: string
   registration_url: string | null
   status: 'scheduled' | 'cancelled'
-  sources: EventSource[]
+  sources: { slug: string; publisher: string; url: string }[]
   summary: string | null
   topics: string[]
   image_url: string | null
@@ -97,7 +91,6 @@ export type TurnEvent =
   | { type: 'status'; stage: Stage }
   | { type: 'results'; events: Event[] }
   | ({ type: 'answer'; search: unknown } & Answer)
-  | { type: 'done' }
   | { type: 'error'; message: string }
 
 const chatErrors: Record<number, string> = {

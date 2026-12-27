@@ -1,7 +1,7 @@
 import type { Answer as AnswerData } from '@/lib/api'
 import { EventCard } from '@/components/EventCard'
 
-export function Answer({ id, answer, backTo }: { id: string; answer: AnswerData; backTo: string }) {
+export function Answer({ id, answer }: { id: string; answer: AnswerData }) {
   return (
     <div className="space-y-3">
       {answer.clarification && <p className="text-sm leading-6">{answer.clarification}</p>}
@@ -19,7 +19,7 @@ export function Answer({ id, answer, backTo }: { id: string; answer: AnswerData;
         <ol className="grid grid-cols-1 gap-2" aria-label="Recommended events">
           {answer.cards.map((event, index) => (
             <li key={event.id} id={`${id}-${index + 1}`} className="scroll-mt-20">
-              <EventCard event={event} backTo={backTo} number={index + 1} />
+              <EventCard event={event} number={index + 1} />
             </li>
           ))}
         </ol>

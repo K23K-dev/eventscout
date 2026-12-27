@@ -6,7 +6,7 @@ from typing import Any, Literal, Self
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, model_validator
 
-from app.events.models import EventFilters
+from app.events.schemas import EventFilters
 
 INSTRUCTIONS = """\
 You turn messages about finding events around Georgia Tech and Atlanta into a search.

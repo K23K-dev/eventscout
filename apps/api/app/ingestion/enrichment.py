@@ -6,7 +6,7 @@ from openai import AsyncOpenAI
 from psycopg import AsyncConnection
 from pydantic import BaseModel, Field
 
-from app.events.models import Topic
+from app.models import Topic
 
 PROMPT_VERSION = 1
 INSTRUCTIONS = """\

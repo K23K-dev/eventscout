@@ -8,6 +8,9 @@ from psycopg.rows import dict_row
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+EMBEDDING_MODEL = "text-embedding-3-small"
+NAMESPACE = "events"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(

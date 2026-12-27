@@ -4,45 +4,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models import ATLANTA, EventContent, SourceInput
-
-Topic = Literal[
-    "music",
-    "theater",
-    "dance",
-    "comedy",
-    "film",
-    "visual art",
-    "books and writing",
-    "talks and lectures",
-    "classes and workshops",
-    "technology",
-    "science",
-    "business and networking",
-    "careers",
-    "sports",
-    "fitness and wellness",
-    "outdoors and nature",
-    "volunteering",
-    "family and kids",
-    "food and drink",
-    "community and culture",
-    "faith",
-    "student life",
-    "health",
-]
+from app.models import ATLANTA, EventContent, SourceInput, Topic
 
 
 class EventFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     q: str | None = Field(default=None, max_length=200)
-    date_from: date = Field(
-        default_factory=lambda: datetime.now(ATLANTA).date(),
-        ge=date(1900, 1, 1),
-        le=date(2100, 1, 1),
-    )
-    date_to: date | None = Field(default=None, ge=date(1900, 1, 1), le=date(2100, 4, 1))
+    date_from: date = Field(default_factory=lambda: datetime.now(ATLANTA).date())
+    date_to: date | None = None
     region: Literal["gt", "atlanta"] | None = None
     location_kind: Literal["in_person", "online", "hybrid", "unknown"] | None = None
     price_status: Literal["free", "paid", "conditional", "unknown"] | None = None

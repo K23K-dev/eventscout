@@ -9,11 +9,9 @@ from psycopg import AsyncConnection
 
 from app.ingestion.matching import Observation, group_events
 from app.ingestion.records import in_window
-from app.ingestion.sources import SOURCES, CalendarSource
+from app.ingestion.sources import SOURCES
 from app.ingestion.store import EventStore
 from app.settings import Settings
-
-_PRIORITY = {slug: index for index, slug in enumerate(SOURCES)}
 
 
 @dataclass
@@ -35,9 +33,7 @@ class ImportReport:
         )
 
 
-async def _collect(
-    sources: list[CalendarSource], start: datetime, end: datetime, report: ImportReport
-) -> list[Observation]:
+async def _collect(start: datetime, end: datetime, report: ImportReport) -> list[Observation]:
     async with httpx.AsyncClient(
         headers={"User-Agent": "EventScout/0.1 (public calendar event discovery)"},
         timeout=25,
@@ -45,21 +41,21 @@ async def _collect(
         transport=httpx.AsyncHTTPTransport(retries=2, limits=httpx.Limits(max_connections=8)),
     ) as client:
         collections = await asyncio.gather(
-            *(source.collect(client, window_start=start, window_end=end) for source in sources),
+            *(source.collect(client, window_start=start, window_end=end) for source in SOURCES),
             return_exceptions=True,
         )
     observations: list[Observation] = []
-    for source, collection, summary in zip(sources, collections, report.sources, strict=True):
+    for priority, (source, collection) in enumerate(zip(SOURCES, collections, strict=True)):
+        slug = source.config.slug
+        summary = SourceReport(source=slug)
+        report.sources.append(summary)
         if isinstance(collection, BaseException):
             summary.issues.append(f"Collection failed ({type(collection).__name__})")
             continue
         summary.records_seen = collection.records_seen
         summary.issues.extend(collection.issues)
         latest = {event.external_id: event for event in collection.events}
-        observations.extend(
-            Observation(source.config.slug, _PRIORITY[source.config.slug], event)
-            for event in latest.values()
-        )
+        observations.extend(Observation(slug, priority, event) for event in latest.values())
     return observations
 
 
@@ -104,11 +100,10 @@ def _groups(
     return groups
 
 
-async def run_import(settings: Settings, *, source_names: list[str] | None = None) -> ImportReport:
-    sources = [SOURCES[name] for name in dict.fromkeys(source_names or SOURCES)]
+async def run_import(settings: Settings) -> ImportReport:
     start = datetime.now(UTC)
     end = start + timedelta(days=90)
-    report = ImportReport(sources=[SourceReport(source=source.config.slug) for source in sources])
+    report = ImportReport()
     async with settings.connect() as connection:
         cursor = await connection.execute(
             "SELECT pg_try_advisory_lock("
@@ -120,9 +115,9 @@ async def run_import(settings: Settings, *, source_names: list[str] | None = Non
         store = EventStore(connection)
         stored = await _stored(connection)
         source_ids = {
-            source.config.slug: await store.upsert_source(source.config) for source in sources
+            source.config.slug: await store.upsert_source(source.config) for source in SOURCES
         }
-        observations = await _collect(sources, start, end, report)
+        observations = await _collect(start, end, report)
         observed_at = datetime.now(UTC)
         groups = _groups(observations, stored, start, end, report)
 

@@ -8,8 +8,8 @@ In development. Browsing, keyword search, AI chat search, and Google sign-in are
 
 ## Design docs
 
-- [API](apps/api/app/README.md): [ingestion](apps/api/app/README.md#ingestion), [search index](apps/api/app/README.md#search-index), [catalog API](apps/api/app/README.md#catalog-api), [AI chat](apps/api/app/README.md#ai-chat)
-- [Web app](apps/web/src/README.md)
+- [API](apps/api/README.md): [ingestion](apps/api/README.md#ingestion), [search index](apps/api/README.md#search-index), [catalog API](apps/api/README.md#catalog-api), [AI chat](apps/api/README.md#ai-chat)
+- [Web app](apps/web/README.md)
 
 ## Development
 

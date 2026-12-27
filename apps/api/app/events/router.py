@@ -7,8 +7,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg import Error as DatabaseError
 
-from app.events.models import EventFilters, EventPage, EventResponse
 from app.events.repository import EventRepository
+from app.events.schemas import EventFilters, EventPage, EventResponse
 from app.settings import Settings
 
 logger = logging.getLogger(__name__)

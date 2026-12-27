@@ -48,11 +48,8 @@ def create_assistant_router(settings: Settings) -> APIRouter:
     async def signed_in(
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ) -> None:
-        challenge = {"WWW-Authenticate": "Bearer"}
         if credentials is None:
-            raise HTTPException(
-                status_code=401, detail="Sign in to use AI search.", headers=challenge
-            )
+            raise HTTPException(status_code=401, detail="Sign in to use AI search.")
         if not settings.supabase_url:
             raise HTTPException(status_code=503, detail="Sign-in isn't configured.")
         try:
@@ -67,9 +64,7 @@ def create_assistant_router(settings: Settings) -> APIRouter:
                 options={"require": ["exp", "iat", "sub"]},
             )
         except (jwt.PyJWTError, ValueError):
-            raise HTTPException(
-                status_code=401, detail="Sign in again to use AI search.", headers=challenge
-            ) from None
+            raise HTTPException(status_code=401, detail="Sign in again to use AI search.") from None
 
     @router.post("/turns", response_class=EventSourceResponse, dependencies=[Depends(signed_in)])
     async def ask(request: TurnRequest) -> AsyncIterable[ServerSentEvent]:

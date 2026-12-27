@@ -24,6 +24,8 @@ Only the scheduled ingestion run writes to the database. The API process only re
 
 ## Code map
 
+Source paths are relative to `apps/api/app/`. The ingestion and chat sections use filenames relative to `ingestion/` and `assistant/`, respectively.
+
 - `ingestion/`: `pnpm ingest`. It reads the calendars, recognizes the same event across them and stores it ([ingestion](#ingestion)), then keeps the Pinecone index in step, writing summaries and topics for what it embeds ([search index](#search-index)).
 - `events/`: the public catalog's filters, SQL and `/api/events` routes ([catalog API](#catalog-api)).
 - `assistant/`: the LangGraph chat pipeline, the hybrid retrieval that fuses keyword and vector rankings, its streaming endpoint, and sign-in ([AI chat](#ai-chat)).
@@ -92,7 +94,7 @@ A Postgres advisory lock allows one import at a time, and the workflow's concurr
 
 Every adapter returns a `SourceCollection` (`records.py`): parsed events, records seen, and issues, such as a record or page that failed. Its `issue_if_fails` turns a record that fails to download or parse into an issue. Each `ParsedEvent` carries a stable `external_id` (never the date: an ID may repeat, like one show on two month pages, and the importer keeps its last copy), normalized `EventContent`, a picture URL when the calendar publishes one, and whether its source URL is a listing page shared by many events, which matching then can't treat as the event's identity.
 
-The code adapters share lives in `adapters/parsing.py`. Downloads are bounded to 60 seconds, a page that times out is retried once, and detail pages are fetched two at a time, half a second apart. The cross-publisher rules cover visible text, online/in-person detection, free/paid wording, Atlanta wall-clock times, and the months an import window touches; every calendar publishes local times, so one `ATLANTA` timezone (in `app/models.py`) covers them. It also reads iCalendar exports for the iCal-based adapters.
+The code adapters share lives in `adapters/parsing.py`. Downloads are bounded to 60 seconds, a page that times out is retried once, and detail pages are fetched two at a time, half a second apart. The cross-publisher rules cover visible text, online/in-person detection, free/paid wording, Atlanta wall-clock times, and the months an import window touches; every calendar publishes local times, so one `ATLANTA` timezone (in `apps/api/app/models.py`) covers them. It also reads iCalendar exports for the iCal-based adapters.
 
 ### Parsing policy
 
@@ -130,7 +132,7 @@ Two triggers finish the job inside the same transaction. `version_event_content`
 
 1. Write a `collect(client, *, window_start, window_end) -> SourceCollection` function, reusing a family adapter when the publisher's platform is already supported.
 2. Add an entry to `SOURCES`, placed by how authoritative its details are.
-3. Run `pnpm ingest --source <slug>` and read the report.
+3. Run `pnpm ingest` and read that calendar's line in the report.
 
 ## Search index
 
@@ -155,7 +157,7 @@ Calendars describe events inconsistently, and some barely at all. So each listed
 
 - **Cached by content, so it's idempotent.** Results are stored in `event_enrichments`, keyed by `(content_hash, prompt_version)`. An event is summarized only when its current content has no summary for the current prompt version, so re-running, re-importing unchanged events, or two calendars listing identical content costs nothing. Changing the instructions means bumping `PROMPT_VERSION` and reopening the jobs.
 - **Only what indexing embeds.** Summaries are written for scheduled, unmerged events that haven't ended, as their index jobs come up, so a run pays only for new or changed events.
-- **Structured output.** The model (`EVENTSCOUT_OPENAI_MODEL`, GPT-6 Luna by default) answers through the OpenAI Responses API's structured parsing into `Enrichment`. Topics come from the `Topic` list in `events/models.py`, which the web app maps to icons and colors.
+- **Structured output.** The model (`EVENTSCOUT_OPENAI_MODEL`, GPT-6 Luna by default) answers through the OpenAI Responses API's structured parsing into `Enrichment`. Topics come from the shared `Topic` list in `models.py`, which the web app maps to icons and colors.
 - **Code still checks the output.** The summary is normalized and must be 1–300 characters, with 1–3 distinct topics. Anything else counts as `rejected`: the event is embedded without a summary, and it's tried again when its content changes.
 - **Facts stay with the listing.** The prompt asks only what happens at the event. Dates, prices, places and eligibility stay in the canonical fields, so a summary can never contradict them. The model gets the title, tags and the first 1,500 characters of the description, as data.
 - **Throughput and failure.** Eight requests run at once for each batch, and the summaries that succeed are stored in one transaction. A provider error (outage, rate limit, bad key) still stores those, then stops the run, so the next run only asks for what's missing. The counts (`enriched`, `rejected`) go into the run report.
@@ -169,7 +171,7 @@ Calendars describe events inconsistently, and some barely at all. So each listed
 | `starts_at`, `ends_at` (Unix seconds) | date-window filtering, which also hides ended events |
 | `region`, `price_status`, `location_kind` | coarse filters at query time |
 
-The metadata filters are deliberately loose, because [search](#retrieval) re-checks every exact filter in Postgres. Create the index once in Pinecone (`dense_vector`, 1,536 dimensions, cosine). Its name comes from `EVENTSCOUT_PINECONE_INDEX` (default `eventscout`).
+The metadata filters are deliberately loose, because [search](#retrieval) re-checks every exact filter in Postgres. Create the index once in Pinecone (`dense_vector`, 1,536 dimensions, cosine). Its name comes from `EVENTSCOUT_PINECONE_INDEX` (default `eventscout`). Indexing and retrieval share the `EMBEDDING_MODEL` and `NAMESPACE` constants in `settings.py`.
 
 ## Catalog API
 
@@ -180,7 +182,7 @@ The public, read-only catalog. The web app's Discover and event pages use it, an
 | `GET /api/events` | One page of upcoming events matching `EventFilters`, with the total |
 | `GET /api/events/{id}` | One event, including past or cancelled ones. A merged event's ID resolves to the event it was merged into. |
 
-`EventFilters` (`events/models.py`) validates the query string and rejects unknown parameters:
+`EventFilters` (`events/schemas.py`) validates the query string and rejects unknown parameters:
 
 | Parameter | Meaning |
 | --- | --- |
@@ -273,4 +275,4 @@ Listing text and earlier searches reach the model only as labelled data. Structu
 - **The database enforces what it can.** Unique source identities, content versioning, and index-job queueing live in constraints and triggers, not only in Python.
 - **Failures are contained.** A failing calendar, stage or chat answer never takes the rest down, and an unavailable catalog returns 503 instead of a stack trace. CLI errors print only the exception type, so connection details stay out of the public workflow log.
 - **Listings are data.** Calendar text reaches a model only inside labelled developer messages, with instructions never to follow anything in them.
-- **Checks:** strict mypy, ruff, and `ruff format` (`pnpm check:api`). Behavior is verified with live runs, not a test suite.
+- **Checks:** strict mypy, ruff, and `ruff format` (`pnpm check:api`). The packages are plain folders without `__init__.py`, so mypy runs with `explicit_package_bases` to name modules from `apps/api` (`app.events.router`, not `router`). Behavior is verified with live runs, not a test suite.

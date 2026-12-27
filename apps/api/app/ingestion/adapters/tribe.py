@@ -40,13 +40,12 @@ def _utc(value: object) -> datetime:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
-def _parse(event: dict[str, Any], base_url: str) -> ParsedEvent:
+def _parse(event: dict[str, Any], base_url: str, description: str) -> ParsedEvent:
     identity = event.get("id")
     if not isinstance(identity, int):
         raise ValueError("Missing stable event ID")
     source_url = _url(event.get("url"), base_url)
     title = text(event.get("title"))
-    description = text(event.get("description"))
     all_day = event.get("all_day") is True
     starts_at = ends_at = None
     start_date = end_date = None
@@ -151,7 +150,7 @@ async def collect(
             if excluded or city in excluded_cities or evergreen:
                 continue
             with result.issue_if_fails(str(item.get("id", ""))):
-                result.events.append(_parse(item, api_url))
+                result.events.append(_parse(item, api_url, description))
         if page >= pages:
             break
     else:
