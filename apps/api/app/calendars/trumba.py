@@ -9,22 +9,22 @@ from app.calendars.parsing import cost_price, fetch_bytes, image_url, text
 from app.calendars.records import ParsedEvent, SourceCollection
 from app.models import ATLANTA, EventContent, LocationKind, PriceStatus
 
-_CALENDAR_URL = "https://www.trumba.com/calendars/emory-events"
-FEED_URL = f"{_CALENDAR_URL}.json"
-_JSON_EVENTS = TypeAdapter(list[dict[str, JsonValue]])
-_LOCATION_TYPES: dict[str, LocationKind] = {
+CALENDAR_URL = "https://www.trumba.com/calendars/emory-events"
+FEED_URL = f"{CALENDAR_URL}.json"
+JSON_EVENTS = TypeAdapter(list[dict[str, JsonValue]])
+LOCATION_TYPES: dict[str, LocationKind] = {
     "In-Person": "in_person",
     "Online": "online",
     "Hybrid": "hybrid",
 }
 
 
-class _CustomField(BaseModel):
+class CustomField(BaseModel):
     label: str
     value: str
 
 
-class _Event(BaseModel):
+class Event(BaseModel):
     eventID: int
     title: str
     description: str = ""
@@ -38,24 +38,24 @@ class _Event(BaseModel):
     location: str = ""
     locationType: str = ""
     signUpUrl: str = ""
-    customFields: list[_CustomField] = Field(default_factory=list)
+    customFields: list[CustomField] = Field(default_factory=list)
 
 
-def _url(value: str) -> HttpUrl:
+def parse_url(value: str) -> HttpUrl:
     if "<" in value:
         anchor = BeautifulSoup(value, "html.parser").find("a")
         value = str(anchor.get("href")) if isinstance(anchor, Tag) else ""
     return HttpUrl(unescape(value.strip()))
 
 
-def _price(cost: str, payment_required: bool, description: str) -> tuple[PriceStatus, str | None]:
+def price(cost: str, payment_required: bool, description: str) -> tuple[PriceStatus, str | None]:
     if payment_required:
         return "paid", cost or "Payment required by the registration provider"
     return cost_price(cost, description)
 
 
-def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
-    event = _Event.model_validate(raw)
+def parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
+    event = Event.model_validate(raw)
     fields = {field.label.casefold().strip(): field.value for field in event.customFields}
     description = text(event.description)
 
@@ -78,7 +78,7 @@ def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
         ends_at = finishes if finishes != begins else None
 
     registration = event.signUpUrl or fields.get("registration / r.s.v.p. link", "")
-    price_status, price_details = _price(
+    price_status, price_details = price(
         text(fields.get("cost", "")), event.requiresPayment, description
     )
 
@@ -95,13 +95,13 @@ def _parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
         start_date=start_date,
         end_date=end_date,
         venue=text(event.location),
-        location_kind=_LOCATION_TYPES.get(event.locationType, "unknown"),
+        location_kind=LOCATION_TYPES.get(event.locationType, "unknown"),
         price_status=price_status,
         price_details=price_details,
         audience=labels("event open to", "intended audience"),
         tags=labels("university event topic", "event type", "economics event type", "type of art"),
-        source_url=HttpUrl(f"{_CALENDAR_URL}?eventid={event.eventID}"),
-        registration_url=_url(registration) if registration else None,
+        source_url=HttpUrl(f"{CALENDAR_URL}?eventid={event.eventID}"),
+        registration_url=parse_url(registration) if registration else None,
         status="cancelled" if event.canceled else "scheduled",
     )
     return ParsedEvent(
@@ -122,10 +122,10 @@ async def collect(
         "events": "1000",
     }
     data = await fetch_bytes(client, FEED_URL, params=params)
-    records = _JSON_EVENTS.validate_json(data)
+    records = JSON_EVENTS.validate_json(data)
     result = SourceCollection(records_seen=len(records))
     for raw in records:
         event_id = str(raw["eventID"]) if "eventID" in raw else None
         with result.issue_if_fails(event_id):
-            result.events.append(_parse_item(raw))
+            result.events.append(parse_item(raw))
     return result

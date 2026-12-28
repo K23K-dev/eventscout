@@ -11,7 +11,7 @@ from app.ingestion.matching import Observation, StoredEvents, group_events
 from app.ingestion.store import EventStore, stage_connection
 from app.settings import Settings
 
-_MAX_WRITERS = 4
+MAX_WRITERS = 4
 
 
 @dataclass(frozen=True)
@@ -36,7 +36,7 @@ class ImportReport:
         return bool(self.sources) and all(source.failed for source in self.sources)
 
 
-async def _collect(
+async def collect(
     start: datetime, end: datetime, source_ids: dict[str, UUID]
 ) -> tuple[list[Observation], list[SourceReport]]:
     async with httpx.AsyncClient(
@@ -75,7 +75,7 @@ async def _collect(
     return observations, reports
 
 
-def _groups(
+def prepare_groups(
     observations: list[Observation], stored: StoredEvents, start: datetime, end: datetime
 ) -> tuple[list[list[Observation]], int]:
     def overlaps(item: Observation) -> bool:
@@ -102,10 +102,10 @@ async def run_import(settings: Settings) -> ImportReport:
     async with stage_connection(settings, "catalog-import") as connection:
         store = EventStore(connection)
         source_ids = await store.upsert_sources([source.config for source in SOURCES])
-        observations, reports = await _collect(start, end, source_ids)
+        observations, reports = await collect(start, end, source_ids)
         observed_at = datetime.now(UTC)
         stored = await store.stored(observations)
-        groups, unique_events = _groups(observations, stored, start, end)
+        groups, unique_events = prepare_groups(observations, stored, start, end)
 
         async def write_groups(assigned: list[list[Observation]]) -> None:
             async with settings.connect() as writer:
@@ -114,6 +114,6 @@ async def run_import(settings: Settings) -> ImportReport:
                     await writer_store.upsert_group(group, stored, observed_at)
 
         async with asyncio.TaskGroup() as tasks:
-            for index in range(min(_MAX_WRITERS, len(groups))):
-                tasks.create_task(write_groups(groups[index::_MAX_WRITERS]))
+            for index in range(min(MAX_WRITERS, len(groups))):
+                tasks.create_task(write_groups(groups[index::MAX_WRITERS]))
     return ImportReport(sources=reports, unique_events=unique_events)

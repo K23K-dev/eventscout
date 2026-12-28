@@ -16,7 +16,7 @@ from app.models import EventContent
 
 FEEDS = (12, 13, 14, 111, 15, 16, 17, 18, 20)
 
-_ACADEMIC_NOTICE = re.compile(
+ACADEMIC_NOTICE = re.compile(
     r"\bdeadline\b|^(?:fall|spring|winter|summer|thanksgiving) break\b",
     re.IGNORECASE,
 )
@@ -35,20 +35,20 @@ async def collect(
         result.records_seen += parsed.records_seen
         result.issues.extend(parsed.issues)
         result.events.extend(
-            event for event in parsed.events if not _ACADEMIC_NOTICE.search(event.content.title)
+            event for event in parsed.events if not ACADEMIC_NOTICE.search(event.content.title)
         )
     return result
 
 
-def _decode(value: str) -> str:
+def decode(value: str) -> str:
     return unescape(unescape(value))
 
 
-def _text(html: str | Tag) -> str:
-    return " ".join(_decode(text(html)).split())
+def clean_text(html: str | Tag) -> str:
+    return " ".join(decode(text(html)).split())
 
 
-_SECTION_LABELS = {
+SECTION_LABELS = {
     "Summary sentence",
     "Summary",
     "Event time",
@@ -66,14 +66,14 @@ _SECTION_LABELS = {
 }
 
 
-def _sections(html: str) -> tuple[str, dict[str, str]]:
+def split_sections(html: str) -> tuple[str, dict[str, str]]:
     intro: list[str] = []
     sections: dict[str, list[str]] = {}
     current = intro
 
     for line in StringIO(html):
         label = line.strip(" \t\n")
-        if label in _SECTION_LABELS:
+        if label in SECTION_LABELS:
             current = []
             sections[label] = current
         else:
@@ -83,7 +83,7 @@ def _sections(html: str) -> tuple[str, dict[str, str]]:
     return "".join(intro), fields
 
 
-def _event_time(html: str) -> tuple[datetime, datetime | None]:
+def event_time(html: str) -> tuple[datetime, datetime | None]:
     soup = BeautifulSoup(html, "html.parser")
     times = []
     for tag in soup.find_all("time"):
@@ -100,11 +100,11 @@ def _event_time(html: str) -> tuple[datetime, datetime | None]:
             raise ValueError("Expected one or two timestamps in Event time")
 
 
-def _safe_url(value: str, *, base: str = "") -> HttpUrl:
-    return HttpUrl(urljoin(base, _decode(value).strip()))
+def safe_url(value: str, *, base: str = "") -> HttpUrl:
+    return HttpUrl(urljoin(base, decode(value).strip()))
 
 
-def _description(prefix: str, sections: dict[str, str]) -> str:
+def extract_description(prefix: str, sections: dict[str, str]) -> str:
     soup = BeautifulSoup(prefix, "html.parser")
     removed = 0
     for node in list(soup.children):
@@ -113,53 +113,53 @@ def _description(prefix: str, sections: dict[str, str]) -> str:
             removed += 1
         elif str(node).strip():
             break
-    body = _text(str(soup))
-    return body or _text(sections.get("Summary", sections.get("Summary sentence", "")))
+    body = clean_text(str(soup))
+    return body or clean_text(sections.get("Summary", sections.get("Summary sentence", "")))
 
 
-def _leading_text(html: str) -> str:
-    return _text(html.split("<", maxsplit=1)[0])
+def leading_text(html: str) -> str:
+    return clean_text(html.split("<", maxsplit=1)[0])
 
 
-_REGISTRATION = re.compile(
+REGISTRATION = re.compile(
     r"\b(?:register|registration|rsvp|tickets?|sign[ -]?up|join online)\b",
     re.IGNORECASE,
 )
 
 
-def _links(html: str, source_url: HttpUrl) -> tuple[list[str], list[str], HttpUrl | None]:
+def links(html: str, source_url: HttpUrl) -> tuple[list[str], list[str], HttpUrl | None]:
     tags: list[str] = []
     audience: list[str] = []
     registration = None
     for anchor in BeautifulSoup(html, "html.parser").find_all("a", href=True):
         href = str(anchor["href"])
-        label = _text(anchor)
+        label = clean_text(anchor)
         url = urlsplit(href)
         if url.hostname == "calendar.gatech.edu":
             if url.path.startswith("/event/listings/"):
                 tags.append(label)
             elif url.path.startswith("/event/invited-audience/"):
                 audience.append(label)
-        if registration is None and _REGISTRATION.search(label):
+        if registration is None and REGISTRATION.search(label):
             with suppress(ValueError):
-                registration = _safe_url(href, base=str(source_url))
+                registration = safe_url(href, base=str(source_url))
     return tags, audience, registration
 
 
-def _parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
-    title = _text(item.findtext("title", ""))
-    source_url = _safe_url(item.findtext("link", ""))
+def parse_item(item: ElementTree.Element, external_id: str) -> ParsedEvent:
+    title = clean_text(item.findtext("title", ""))
+    source_url = safe_url(item.findtext("link", ""))
     html = item.findtext("description", "")
-    prefix, sections = _sections(html)
+    prefix, sections = split_sections(html)
 
-    starts_at, ends_at = _event_time(sections.get("Event time", ""))
-    description = _description(prefix, sections)
-    tags, audience, registration = _links(html, source_url)
-    venue = _leading_text(sections.get("Location", "")) or None
+    starts_at, ends_at = event_time(sections.get("Event time", ""))
+    description = extract_description(prefix, sections)
+    tags, audience, registration = links(html, source_url)
+    venue = leading_text(sections.get("Location", "")) or None
 
     free = any(tag.casefold() == "free" for tag in tags)
     price_status, price_details = cost_price(
-        _leading_text(sections.get("Fee", "")),
+        leading_text(sections.get("Fee", "")),
         description,
         free_label="Listed as Free by Georgia Tech" if free else None,
     )
@@ -194,5 +194,5 @@ def parse_feed(xml: bytes) -> SourceCollection:
     for item in items:
         external_id = (item.findtext("guid") or "").strip()
         with result.issue_if_fails(external_id or None):
-            result.events.append(_parse_item(item, external_id))
+            result.events.append(parse_item(item, external_id))
     return result

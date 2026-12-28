@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 CANDIDATES = 8
 MAX_CARDS = 5
 NO_MATCH = "I couldn't find any events matching your search."
-_CITATION = re.compile(r"\s*\[(\d+)\]")
+CITATION = re.compile(r"\s*\[(\d+)\]")
 
 INSTRUCTIONS = """\
 You recommend events around Georgia Tech and Atlanta, choosing only from numbered candidates.
@@ -76,8 +76,10 @@ def build_graph(settings: Settings) -> CompiledStateGraph[Turn, ChatContext, Tur
     async def explain(state: Turn, runtime: Runtime[ChatContext]) -> Turn:
         if not state["evidence"]:
             return {"draft": None}
-        candidates = [_evidence(n, event) for n, event in enumerate(state["evidence"], start=1)]
-        context = {"search": _describe_search(state["search"]), "candidates": candidates}
+        candidates = [
+            event_evidence(n, event) for n, event in enumerate(state["evidence"], start=1)
+        ]
+        context = {"search": describe_search(state["search"]), "candidates": candidates}
         try:
             draft = await runtime.context.structured(INSTRUCTIONS, context, Draft, 30)
         except (OpenAIError, TimeoutError, ValueError) as exc:
@@ -94,7 +96,7 @@ def build_graph(settings: Settings) -> CompiledStateGraph[Turn, ChatContext, Tur
     return graph.compile()
 
 
-def _closest_matches(search: SearchState, evidence: list[EventResponse]) -> Turn:
+def closest_matches(search: SearchState, evidence: list[EventResponse]) -> Turn:
     note = "A written summary isn't available right now; these are the closest matches."
     return {"answer": Answer(search=search, cards=evidence[:MAX_CARDS], note=note)}
 
@@ -107,15 +109,15 @@ def validate(state: Turn) -> Turn:
     if not evidence:
         return {"answer": Answer(search=search, reply=NO_MATCH)}
     if draft is None:
-        return _closest_matches(search, evidence)
+        return closest_matches(search, evidence)
     if draft.reply is None:
         return {"answer": Answer(search=search, reply=NO_MATCH)}
 
-    cited = list(dict.fromkeys(_CITATION.findall(draft.reply)))
+    cited = list(dict.fromkeys(CITATION.findall(draft.reply)))
     candidates = {str(rank): event for rank, event in enumerate(evidence, start=1)}
     valid_count = 1 <= len(cited) <= MAX_CARDS
     if not valid_count or any(rank not in candidates for rank in cited):
-        return _closest_matches(search, evidence)
+        return closest_matches(search, evidence)
 
     cards = [candidates[rank] for rank in cited]
     positions = {rank: position for position, rank in enumerate(cited, start=1)}
@@ -124,23 +126,23 @@ def validate(state: Turn) -> Turn:
         rank = match.group(1)
         return f" [{positions[rank]}]"
 
-    reply = _CITATION.sub(renumber, draft.reply)
+    reply = CITATION.sub(renumber, draft.reply)
     return {"answer": Answer(search=search, reply=reply, cards=cards)}
 
 
-def _describe_search(search: SearchState) -> dict[str, Any]:
+def describe_search(search: SearchState) -> dict[str, Any]:
     return {
         "looking_for": search.query or "any events",
-        "dates": f"{_day(search.date_from)} to {_day(search.date_to)}",
+        "dates": f"{format_day(search.date_from)} to {format_day(search.date_to)}",
         **search.model_dump(include=set(EXACT_FILTERS), exclude_none=True),
     }
 
 
-def _evidence(number: int, event: EventResponse) -> dict[str, Any]:
+def event_evidence(number: int, event: EventResponse) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "n": number,
         "title": event.title,
-        "when": _when(event),
+        "when": format_when(event),
         "where": event.venue or ("online" if event.location_kind == "online" else "not listed"),
         "format": event.location_kind.replace("_", " "),
         "price": event.price_details or event.price_status,
@@ -153,31 +155,31 @@ def _evidence(number: int, event: EventResponse) -> dict[str, Any]:
     return fields
 
 
-def _when(event: EventResponse) -> str:
+def format_when(event: EventResponse) -> str:
     if event.all_day and event.start_date is not None:
         last = event.end_date - timedelta(days=1) if event.end_date else event.start_date
-        span = _day(event.start_date)
+        span = format_day(event.start_date)
         if last != event.start_date:
-            span += f" to {_day(last)}"
+            span += f" to {format_day(last)}"
         return f"{span}, all day"
 
     if event.starts_at is None:
         return "not listed"
 
     start = event.starts_at.astimezone(ATLANTA)
-    text = f"{_day(start.date())}, {_clock(start)}"
+    text = f"{format_day(start.date())}, {format_clock(start)}"
     if event.ends_at is None:
         return text
 
     end = event.ends_at.astimezone(ATLANTA)
     if end.date() == start.date():
-        return f"{text} to {_clock(end)}"
-    return f"{text} to {_day(end.date())}, {_clock(end)}"
+        return f"{text} to {format_clock(end)}"
+    return f"{text} to {format_day(end.date())}, {format_clock(end)}"
 
 
-def _day(value: date) -> str:
+def format_day(value: date) -> str:
     return f"{value:%a, %b} {value.day}"
 
 
-def _clock(moment: datetime) -> str:
+def format_clock(moment: datetime) -> str:
     return f"{moment:%I:%M %p}".lstrip("0")

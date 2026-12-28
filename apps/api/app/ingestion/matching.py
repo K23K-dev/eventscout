@@ -27,11 +27,11 @@ class Observation(NamedTuple):
         return self.source_id, self.event.external_id
 
 
-def _label(value: str) -> str:
+def normalize_label(value: str) -> str:
     return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold()))
 
 
-def _url(value: str) -> str:
+def normalize_url(value: str) -> str:
     parts = urlsplit(value)
     params = []
     for name, param in parse_qsl(parts.query, keep_blank_values=True):
@@ -44,7 +44,7 @@ def _url(value: str) -> str:
     return urlunsplit(("https", parts.netloc.casefold(), parts.path.rstrip("/"), query, ""))
 
 
-def _keys(item: Observation, stored: StoredEvents) -> Iterator[tuple[str, ...]]:
+def match_keys(item: Observation, stored: StoredEvents) -> Iterator[tuple[str, ...]]:
     if found := stored.get(item.key):
         yield "stored-event", str(found.event_id)
 
@@ -56,20 +56,20 @@ def _keys(item: Observation, stored: StoredEvents) -> Iterator[tuple[str, ...]]:
     else:
         return
 
-    title = _label(content.title)
+    title = normalize_label(content.title)
     if not item.event.source_url_is_collection:
-        url = _url(str(content.source_url))
+        url = normalize_url(str(content.source_url))
         yield "source-url", url, when
         yield "registration", url, title, when
 
     if content.registration_url is not None:
-        yield "registration", _url(str(content.registration_url)), title, when
+        yield "registration", normalize_url(str(content.registration_url)), title, when
 
     if content.venue and content.location_kind == "in_person":
-        full_venue = _label(content.venue)
+        full_venue = normalize_label(content.venue)
         yield "source-title-venue", str(item.source_id), title, when, full_venue
 
-        building = _label(content.venue.split(",", 1)[0])
+        building = normalize_label(content.venue.split(",", 1)[0])
         if len(building.split()) >= 3:
             venue = full_venue if content.has_room else building
             yield "title-venue", title, when, venue
@@ -86,7 +86,7 @@ def group_events(observations: list[Observation], stored: StoredEvents) -> list[
 
     seen: dict[tuple[str, ...], int] = {}
     for index, item in enumerate(observations):
-        for key in _keys(item, stored):
+        for key in match_keys(item, stored):
             prior = seen.setdefault(key, index)
             if prior != index:
                 parents[root(index)] = root(prior)

@@ -23,21 +23,21 @@ from app.calendars.parsing import (
 from app.calendars.records import ParsedEvent, SourceCollection
 from app.models import ATLANTA, EventContent
 
-_EVENT_TYPES = ("Event", "MusicEvent", "SportsEvent")
-_UNCONFIRMED_TIME = re.compile(r"\bat\s+(?:TBA|TBD)\b", re.IGNORECASE)
-_SHOWING_DATETIME = re.compile(
+EVENT_TYPES = ("Event", "MusicEvent", "SportsEvent")
+UNCONFIRMED_TIME = re.compile(r"\bat\s+(?:TBA|TBD)\b", re.IGNORECASE)
+SHOWING_DATETIME = re.compile(
     r"[A-Za-z]+\s+\d{1,2}\s+\d{4}\s+at\s+\d{1,2}:\d{2}\s*[AP]M",
     re.IGNORECASE,
 )
-_EXPLICIT_TIME = re.compile(r"\d{1,2}(?::\d{2}|\s*[AP]M)", re.IGNORECASE)
-_CANCELLED = re.compile(r"cancel(?:led|ed)[.!]?", re.IGNORECASE)
+EXPLICIT_TIME = re.compile(r"\d{1,2}(?::\d{2}|\s*[AP]M)", re.IGNORECASE)
+CANCELLED = re.compile(r"cancel(?:led|ed)[.!]?", re.IGNORECASE)
 
 
-def _url(value: object, base: str) -> HttpUrl:
+def resolve_url(value: object, base: str) -> HttpUrl:
     return HttpUrl(urljoin(base, unescape(str(value))))
 
 
-def _event_schema(soup: BeautifulSoup) -> dict[str, Any]:
+def event_schema(soup: BeautifulSoup) -> dict[str, Any]:
     for script in soup.select('script[type="application/ld+json"]'):
         try:
             data = json.loads(script.get_text())
@@ -45,27 +45,27 @@ def _event_schema(soup: BeautifulSoup) -> dict[str, Any]:
             continue
         items = data if isinstance(data, list) else [data]
         for item in items:
-            if isinstance(item, dict) and item.get("@type") in _EVENT_TYPES:
+            if isinstance(item, dict) and item.get("@type") in EVENT_TYPES:
                 return item
     return {}
 
 
-def _showing_start(showing: Tag) -> datetime | None:
+def showing_start(showing: Tag) -> datetime | None:
     for anchor in showing.select("[title]"):
         title = str(anchor.get("title", ""))
-        if _UNCONFIRMED_TIME.search(title):
+        if UNCONFIRMED_TIME.search(title):
             return None
-        if match := _SHOWING_DATETIME.search(title):
+        if match := SHOWING_DATETIME.search(title):
             return local_time(match[0])
     month, day, year, hour = (
         text(showing, f".m-date__{part}") for part in ("month", "day", "year", "hour")
     )
-    if not all((month, day, year)) or not _EXPLICIT_TIME.search(hour):
+    if not all((month, day, year)) or not EXPLICIT_TIME.search(hour):
         raise ValueError("Missing explicit showing date or time")
     return local_time(f"{month} {day} {year} {hour}")
 
 
-def _showing_end(schema: dict[str, Any], starts_at: datetime) -> datetime | None:
+def showing_end(schema: dict[str, Any], starts_at: datetime) -> datetime | None:
     start, end = schema.get("startDate"), schema.get("endDate")
     if not isinstance(start, str) or not isinstance(end, str):
         return None
@@ -76,10 +76,10 @@ def _showing_end(schema: dict[str, Any], starts_at: datetime) -> datetime | None
     return finishes if timedelta(0) < duration <= timedelta(days=1) else None
 
 
-def _parse_detail(html: bytes, url: str, default_venue: str, result: SourceCollection) -> None:
+def parse_detail(html: bytes, url: str, default_venue: str, result: SourceCollection) -> None:
     soup = BeautifulSoup(html, "html.parser")
     title = text(soup, "h1")
-    schema = _event_schema(soup)
+    schema = event_schema(soup)
     description = text(soup, ".event_description") or text(schema.get("description"))
 
     venue = default_venue
@@ -106,14 +106,14 @@ def _parse_detail(html: bytes, url: str, default_venue: str, result: SourceColle
             if not showing_id.isdigit():
                 raise ValueError("Missing stable showing ID")
 
-            starts_at = _showing_start(showing)
+            starts_at = showing_start(showing)
             if starts_at is None:
                 continue
-            ends_at = _showing_end(schema, starts_at) if len(showings) == 1 else None
+            ends_at = showing_end(schema, starts_at) if len(showings) == 1 else None
 
             ticket = showing.select_one("a.tickets[href]")
             cancelled = event_cancelled or any(
-                _CANCELLED.fullmatch(label) for label in showing.stripped_strings
+                CANCELLED.fullmatch(label) for label in showing.stripped_strings
             )
 
             content = EventContent(
@@ -127,13 +127,13 @@ def _parse_detail(html: bytes, url: str, default_venue: str, result: SourceColle
                 price_details=price_details,
                 tags=["Sports" if is_sports_team else "Live performance"],
                 source_url=HttpUrl(url),
-                registration_url=_url(ticket.get("href"), url) if ticket else None,
+                registration_url=resolve_url(ticket.get("href"), url) if ticket else None,
                 status="cancelled" if cancelled else "scheduled",
             )
             result.events.append(ParsedEvent(f"showing:{showing_id}", content, image_url=picture))
 
 
-def _detail_urls(
+def detail_urls(
     data: bytes,
     origin: str,
     first_day: date,
@@ -150,7 +150,7 @@ def _detail_urls(
 
         document = BeautifulSoup(markup, "html.parser")
         for anchor in document.select("h3 a[href]"):
-            detail = _url(anchor.get("href"), origin)
+            detail = resolve_url(anchor.get("href"), origin)
             if "/events/detail/" in (detail.path or ""):
                 yield str(detail)
 
@@ -176,7 +176,7 @@ async def collect(
                 f"{origin}events/calendar/{month.year}/{month.month}",
                 params={"v": "2", "detail_partial": "events/partials/calendar_detail"},
             )
-            urls.update(_detail_urls(data, origin, first_day, last_day))
+            urls.update(detail_urls(data, origin, first_day, last_day))
 
     ordered = sorted(urls)
     pages = await fetch_pages(client, ordered, parse=bytes, delay=0.5)
@@ -184,5 +184,5 @@ async def collect(
         with result.issue_if_fails(url):
             if isinstance(page, BaseException):
                 raise page
-            _parse_detail(page, url, default_venue, result)
+            parse_detail(page, url, default_venue, result)
     return result

@@ -13,7 +13,7 @@ from app.models import EventContent
 TREES_URL = "https://www.treesatlanta.org/get-involved/events/"
 
 
-def _tree_event(card: Tag, month: date) -> ParsedEvent:
+def tree_event(card: Tag, month: date) -> ParsedEvent:
     anchor = card.find_parent("a", href=True)
     if anchor is None:
         raise ValueError("Missing event URL")
@@ -63,11 +63,11 @@ async def collect_trees(
         feed_url = f"{TREES_URL}?month={month:%Y%m}"
         with result.issue_if_fails(f"{month:%B %Y}"):
             data = await fetch_bytes(client, feed_url)
-            _parse_month(data, month, result)
+            parse_month(data, month, result)
     return result
 
 
-def _parse_month(data: bytes, month: date, result: SourceCollection) -> None:
+def parse_month(data: bytes, month: date, result: SourceCollection) -> None:
     document = BeautifulSoup(data, "html.parser")
     cards = document.select(".event")
     result.records_seen += len(cards)
@@ -79,4 +79,4 @@ def _parse_month(data: bytes, month: date, result: SourceCollection) -> None:
         if "online store closes" in text(card, "h3").casefold():
             continue
         with result.issue_if_fails(None):
-            result.events.append(_tree_event(card, month))
+            result.events.append(tree_event(card, month))

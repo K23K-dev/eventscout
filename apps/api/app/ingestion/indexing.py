@@ -25,7 +25,7 @@ class IndexReport:
 
 
 @dataclass(frozen=True)
-class _Upsert:
+class Upsert:
     event_id: str
     content_hash: str
     content: EventContent
@@ -63,13 +63,13 @@ class _Upsert:
 
 
 @dataclass
-class _Batch:
-    upserts: list[_Upsert] = field(default_factory=list)
+class Batch:
+    upserts: list[Upsert] = field(default_factory=list)
     removals: list[str] = field(default_factory=list)
     unsummarized: dict[str, str] = field(default_factory=dict)
 
 
-async def _next_batch(connection: AsyncConnection[dict[str, Any]]) -> list[dict[str, Any]]:
+async def next_batch(connection: AsyncConnection[dict[str, Any]]) -> list[dict[str, Any]]:
     cursor = await connection.execute(
         """SELECT j.id AS job_id, j.event_id, j.content_version AS job_version,
                   j.operation, e.*, x.summary, x.topics
@@ -84,8 +84,8 @@ async def _next_batch(connection: AsyncConnection[dict[str, Any]]) -> list[dict[
     return await cursor.fetchall()
 
 
-def _plan_batch(jobs: list[dict[str, Any]], now: datetime) -> _Batch:
-    batch = _Batch()
+def plan_batch(jobs: list[dict[str, Any]], now: datetime) -> Batch:
+    batch = Batch()
     for row in jobs:
         if row["id"] is None:
             raise KeyError(row["event_id"])
@@ -105,7 +105,7 @@ def _plan_batch(jobs: list[dict[str, Any]], now: datetime) -> _Batch:
             batch.removals.append(str(row["id"]))
             continue
 
-        item = _Upsert(
+        item = Upsert(
             event_id=str(row["id"]),
             content_hash=row["content_hash"],
             content=content,
@@ -121,10 +121,10 @@ def _plan_batch(jobs: list[dict[str, Any]], now: datetime) -> _Batch:
     return batch
 
 
-async def _write_vectors(
+async def write_vectors(
     openai: AsyncOpenAI,
     index: AsyncIndex,
-    batch: _Batch,
+    batch: Batch,
     generated: dict[str, Enrichment],
 ) -> None:
     if batch.upserts:
@@ -151,8 +151,8 @@ async def run_indexing(settings: Settings) -> IndexReport:
         AsyncPinecone(api_key=settings.pinecone_api_key.get_secret_value()) as pinecone,
         await pinecone.index(settings.pinecone_index) as index,
     ):
-        while jobs := await _next_batch(connection):
-            batch = _plan_batch(jobs, datetime.now(UTC))
+        while jobs := await next_batch(connection):
+            batch = plan_batch(jobs, datetime.now(UTC))
 
             try:
                 generated = await summarize(
@@ -160,7 +160,7 @@ async def run_indexing(settings: Settings) -> IndexReport:
                 )
                 report.enriched += len(generated)
                 report.rejected += len(batch.unsummarized) - len(generated)
-                await _write_vectors(openai, index, batch, generated)
+                await write_vectors(openai, index, batch, generated)
             except (OpenAIError, PineconeError, TimeoutError) as exc:
                 report.errors.append(type(exc).__name__)
                 break

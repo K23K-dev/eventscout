@@ -65,18 +65,18 @@ class EventPage(BaseModel):
     has_more: bool
 
 
-_TEXT_QUERY = "websearch_to_tsquery('english', %(q)s)"
-_COLUMNS = sql.SQL(", ").join(map(sql.Identifier, EventResponse.model_fields))
-_SELECT = sql.SQL("SELECT {} FROM eventscout.event_cards WHERE ").format(_COLUMNS)
+TEXT_QUERY = "websearch_to_tsquery('english', %(q)s)"
+COLUMNS = sql.SQL(", ").join(map(sql.Identifier, EventResponse.model_fields))
+SELECT = sql.SQL("SELECT {} FROM eventscout.event_cards WHERE ").format(COLUMNS)
 
 
 class EventRepository:
     def __init__(self, connection: AsyncConnection[dict[str, Any]]) -> None:
-        self._connection = connection
+        self.connection = connection
 
     async def search(self, filters: EventFilters) -> EventPage:
-        where, values = _where(filters)
-        cursor = await self._connection.execute(
+        where, values = build_where(filters)
+        cursor = await self.connection.execute(
             f"SELECT count(*) AS total FROM eventscout.event_cards WHERE {where}", values
         )
         count = await cursor.fetchone()
@@ -91,19 +91,19 @@ class EventRepository:
         )
 
     async def ranked_page(self, filters: EventFilters) -> list[EventResponse]:
-        where, values = _where(filters)
+        where, values = build_where(filters)
         values["offset"] = filters.offset
-        return await self._cards(f"{where} {_ranking(filters)} OFFSET %(offset)s", values)
+        return await self.cards(f"{where} {ranking(filters)} OFFSET %(offset)s", values)
 
     async def ranked_ids(self, filters: EventFilters) -> list[UUID]:
-        where, values = _where(filters)
-        cursor = await self._connection.execute(
-            f"SELECT id FROM eventscout.event_cards WHERE {where} {_ranking(filters)}", values
+        where, values = build_where(filters)
+        cursor = await self.connection.execute(
+            f"SELECT id FROM eventscout.event_cards WHERE {where} {ranking(filters)}", values
         )
         return [row["id"] for row in await cursor.fetchall()]
 
     async def get(self, event_id: UUID) -> EventResponse | None:
-        events = await self._cards(
+        events = await self.cards(
             "id = (SELECT COALESCE(merged_into, id) FROM eventscout.event_occurrences "
             "WHERE id = %(id)s)",
             {"id": event_id},
@@ -113,22 +113,22 @@ class EventRepository:
     async def get_many(self, event_ids: list[UUID], filters: EventFilters) -> list[EventResponse]:
         if not event_ids:
             return []
-        where, values = _where(filters.model_copy(update={"q": None}))
-        return await self._cards(f"id = ANY(%(ids)s) AND {where}", values | {"ids": event_ids})
+        where, values = build_where(filters.model_copy(update={"q": None}))
+        return await self.cards(f"id = ANY(%(ids)s) AND {where}", values | {"ids": event_ids})
 
-    async def _cards(self, where: LiteralString, values: dict[str, Any]) -> list[EventResponse]:
-        cursor = await self._connection.execute(_SELECT + sql.SQL(where), values)
+    async def cards(self, where: LiteralString, values: dict[str, Any]) -> list[EventResponse]:
+        cursor = await self.connection.execute(SELECT + sql.SQL(where), values)
         return [EventResponse.model_validate(row) for row in await cursor.fetchall()]
 
 
-def _ranking(filters: EventFilters) -> LiteralString:
+def ranking(filters: EventFilters) -> LiteralString:
     order_by: LiteralString = "starts < %(window_start)s, starts, id"
     if filters.q:
-        order_by = f"ts_rank_cd(search_document, {_TEXT_QUERY}, 32) DESC, {order_by}"
+        order_by = f"ts_rank_cd(search_document, {TEXT_QUERY}, 32) DESC, {order_by}"
     return f"ORDER BY {order_by} LIMIT %(page_size)s"
 
 
-def _where(filters: EventFilters) -> tuple[LiteralString, dict[str, Any]]:
+def build_where(filters: EventFilters) -> tuple[LiteralString, dict[str, Any]]:
     values = filters.model_dump(exclude_none=True)
     values["window_start"], values["window_end"] = filters.window()
 
@@ -139,7 +139,7 @@ def _where(filters: EventFilters) -> tuple[LiteralString, dict[str, Any]]:
     ]
 
     if filters.q:
-        conditions.append(f"search_document @@ {_TEXT_QUERY}")
+        conditions.append(f"search_document @@ {TEXT_QUERY}")
     conditions.extend(f"{name} = %({name})s" for name in EXACT_FILTERS if name in values)
     if filters.topic:
         conditions.append("%(topic)s = ANY(topics)")

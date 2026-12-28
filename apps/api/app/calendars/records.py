@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from app.models import EventContent
 
-_RECORD_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, TypeError, LookupError, AttributeError)
+RECORD_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, TypeError, LookupError, AttributeError)
 
 
 @dataclass(frozen=True)
@@ -33,7 +33,7 @@ class SourceCollection:
     def issue_if_fails(self, external_id: str | None) -> Iterator[None]:
         try:
             yield
-        except _RECORD_ERRORS as exc:
+        except RECORD_ERRORS as exc:
             prefix = f"{external_id}: " if external_id else ""
             self.issues.append(prefix + issue_message(exc))
 

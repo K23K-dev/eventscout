@@ -31,7 +31,7 @@ def listing_json(title: str, tags: list[str], description: str) -> str:
     return json.dumps(listing, ensure_ascii=False)
 
 
-async def _summarize_one(
+async def summarize_one(
     openai: AsyncOpenAI, model: str, listing: str, semaphore: asyncio.Semaphore
 ) -> Enrichment | None:
     async with semaphore:
@@ -65,7 +65,7 @@ async def summarize(
     listings: dict[str, str],
 ) -> dict[str, Enrichment]:
     semaphore = asyncio.Semaphore(8)
-    requests = (_summarize_one(openai, model, listing, semaphore) for listing in listings.values())
+    requests = (summarize_one(openai, model, listing, semaphore) for listing in listings.values())
     results = await asyncio.gather(*requests, return_exceptions=True)
 
     summaries = {

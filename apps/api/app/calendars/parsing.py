@@ -13,8 +13,8 @@ from dateutil.rrule import MONTHLY, rrule
 from app.models import ATLANTA, LocationKind, PriceStatus
 
 MEMBERS_ONLY = re.compile(r"\bmembers?[- ]only\b", re.IGNORECASE)
-_ONLINE_TERMS = ("online", "virtual", "zoom", "webinar")
-_ONLINE_PREFIXES = (*_ONLINE_TERMS, "microsoft teams")
+ONLINE_TERMS = ("online", "virtual", "zoom", "webinar")
+ONLINE_PREFIXES = (*ONLINE_TERMS, "microsoft teams")
 
 
 def text(value: object, selector: str | None = None) -> str:
@@ -33,9 +33,9 @@ def location_kind(venue: str | None) -> LocationKind:
         return "unknown"
     if "hybrid" in place:
         return "hybrid"
-    if place.startswith(_ONLINE_PREFIXES):
+    if place.startswith(ONLINE_PREFIXES):
         return "online"
-    if any(word in place for word in _ONLINE_TERMS):
+    if any(word in place for word in ONLINE_TERMS):
         return "unknown"
     return "in_person"
 
@@ -59,31 +59,31 @@ def months(start: datetime, end: datetime) -> list[date]:
     return [day.date() for day in rrule(MONTHLY, dtstart=first, until=last)]
 
 
-_AMOUNT = r"\d+(?:\.\d{1,2})?"
-_DOLLAR_PRICE = re.compile(
-    rf"\$\s*({_AMOUNT})(?:\s*(?:[-–—]|to)\s*\$?\s*({_AMOUNT}))?",
+AMOUNT = r"\d+(?:\.\d{1,2})?"
+DOLLAR_PRICE = re.compile(
+    rf"\$\s*({AMOUNT})(?:\s*(?:[-–—]|to)\s*\$?\s*({AMOUNT}))?",
     re.IGNORECASE,
 )
-_NEGATED_FREE = re.compile(
+NEGATED_FREE = re.compile(
     r"\b(?:not|no(?: longer)?|never|isn['’]t|aren['’]t)"
     r"\s+(?:a\s+)?(?:free|complimentary)\b",
     re.IGNORECASE,
 )
-_FREE_WORDING = re.compile(
+FREE_WORDING = re.compile(
     r"\b(?:free(?!\s+(?:cancellation|parking))|no (?:charge|cost|fee)|complimentary)\b",
     re.IGNORECASE,
 )
-_FREE_ADMISSION = re.compile(
+FREE_ADMISSION = re.compile(
     r"\b(?:free (?:admission|event)"
     r"|(?:admission|event|program|registration|tickets?|workshop) (?:is|are|will be) free)\b",
     re.IGNORECASE,
 )
-_FREE_RESTRICTION = re.compile(
+FREE_RESTRICTION = re.compile(
     r"\s+(?:(?:for|to)\s+(?!(?:everyone|all|the public)\b)"
     r"|(?:only|with|except|if|until|before)\b)",
     re.IGNORECASE,
 )
-_PAID_ADMISSION = re.compile(
+PAID_ADMISSION = re.compile(
     r"\b(?:admission|tickets?|prices?)\s*(?:is|are|from|:)?\s*\$[1-9]",
     re.IGNORECASE,
 )
@@ -101,15 +101,15 @@ def cost_price(
         return described_price(description)
 
     amounts = []
-    for price, range_end in _DOLLAR_PRICE.findall(value):
+    for price, range_end in DOLLAR_PRICE.findall(value):
         amounts.append(float(price))
         if range_end:
             amounts.append(float(range_end))
 
-    if not amounts and re.fullmatch(_AMOUNT, normalized):
+    if not amounts and re.fullmatch(AMOUNT, normalized):
         amounts = [float(normalized)]
 
-    mentions_free = _FREE_WORDING.search(value) is not None and not _NEGATED_FREE.search(value)
+    mentions_free = FREE_WORDING.search(value) is not None and not NEGATED_FREE.search(value)
     if any(amount > 0 for amount in amounts):
         has_free_option = mentions_free or 0 in amounts
         return ("conditional" if has_free_option else "paid"), cost
@@ -126,10 +126,10 @@ def cost_price(
 
 
 def described_price(description: str) -> tuple[PriceStatus, str | None]:
-    match = _FREE_ADMISSION.search(description)
-    if not match or _NEGATED_FREE.search(description):
+    match = FREE_ADMISSION.search(description)
+    if not match or NEGATED_FREE.search(description):
         return "unknown", None
-    if _FREE_RESTRICTION.match(description, match.end()) or _PAID_ADMISSION.search(description):
+    if FREE_RESTRICTION.match(description, match.end()) or PAID_ADMISSION.search(description):
         return "conditional", None
     return "free", match[0]
 

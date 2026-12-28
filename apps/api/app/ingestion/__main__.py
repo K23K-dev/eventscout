@@ -11,7 +11,7 @@ from app.ingestion.indexing import run_indexing
 from app.settings import Settings
 
 
-def _stage[T](name: str, work: Coroutine[Any, Any, T]) -> T | None:
+def stage[T](name: str, work: Coroutine[Any, Any, T]) -> T | None:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     try:
         return asyncio.run(work, loop_factory=loop_factory)
@@ -25,8 +25,8 @@ def main() -> int:
     logging.getLogger("app").setLevel(logging.INFO)
     settings = Settings()
 
-    imported = _stage("Import", run_import(settings))
-    indexed = _stage("Indexing", run_indexing(settings))
+    imported = stage("Import", run_import(settings))
+    indexed = stage("Indexing", run_indexing(settings))
     stages = {"import": imported, "index": indexed}
     print(json.dumps(stages, default=asdict, indent=2))
     if imported is None or indexed is None:

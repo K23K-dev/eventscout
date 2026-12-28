@@ -20,15 +20,15 @@ def calendar_text(event: Event, key: str) -> str:
     return str(value).strip() if value is not None else ""
 
 
-def _calendar_date(event: Event, key: str) -> date | None:
+def calendar_date(event: Event, key: str) -> date | None:
     value: object = event.decoded(key, None)
     return value if isinstance(value, date) else None
 
 
-def _calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
+def calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
     uid = calendar_text(event, "UID") if communico_base else None
-    starts = _calendar_date(event, "DTSTART")
-    ends = _calendar_date(event, "DTEND")
+    starts = calendar_date(event, "DTSTART")
+    ends = calendar_date(event, "DTEND")
     if starts is None:
         raise ValueError("Missing DTSTART")
 
@@ -85,16 +85,16 @@ def parse_calendar_events(data: bytes, *, communico_base: str | None = None) -> 
         with result.issue_if_fails(str(part.get("UID", "")) or None):
             if any(key in part for key in ("RRULE", "RDATE", "EXDATE", "RECURRENCE-ID")):
                 raise ValueError("Unexpanded calendar recurrence is unsupported")
-            result.events.append(_calendar_event(part, communico_base))
+            result.events.append(calendar_event(part, communico_base))
     return result
 
 
-_COLLEGE_TEAM = re.compile(
+COLLEGE_TEAM = re.compile(
     r"(?:Georgia State University|Kennesaw State University|Agnes Scott College) "
     r"(?:Men['’]s|Women['’]s|Football|Volleyball|Baseball|Softball|Beach Volleyball)\b",
     re.IGNORECASE,
 )
-_LOCAL_CITIES = (
+LOCAL_CITIES = (
     "Alpharetta",
     "Atlanta",
     "Carrollton",
@@ -111,11 +111,11 @@ _LOCAL_CITIES = (
     "Roswell",
     "Smyrna",
 )
-_CITY_NAMES = "|".join(map(re.escape, _LOCAL_CITIES))
-_LOCAL_VENUE = re.compile(rf"(?:{_CITY_NAMES})\b", re.IGNORECASE)
+CITY_NAMES = "|".join(map(re.escape, LOCAL_CITIES))
+LOCAL_VENUE = re.compile(rf"(?:{CITY_NAMES})\b", re.IGNORECASE)
 
 
-def _include_localist_event(event: ParsedEvent) -> bool:
+def include_localist_event(event: ParsedEvent) -> bool:
     content = event.content
     title = content.title.casefold()
     tags = {tag.casefold() for tag in content.tags}
@@ -125,8 +125,8 @@ def _include_localist_event(event: ParsedEvent) -> bool:
         return False
     if title.endswith(("rehearsal", "practice")):
         return "open to the public" in content.description.casefold()
-    if _COLLEGE_TEAM.match(title):
-        return _LOCAL_VENUE.match(content.venue or "") is not None
+    if COLLEGE_TEAM.match(title):
+        return LOCAL_VENUE.match(content.venue or "") is not None
     return True
 
 
@@ -139,7 +139,7 @@ async def collect_localist(
 ) -> SourceCollection:
     data = await fetch_bytes(client, url)
     parsed = parse_calendar_events(data)
-    parsed.events = [event for event in parsed.events if _include_localist_event(event)]
+    parsed.events = [event for event in parsed.events if include_localist_event(event)]
     return parsed
 
 
@@ -149,7 +149,7 @@ LIBRARY_URLS = {
 }
 
 
-def _feed_params(location_id: str) -> dict[str, str]:
+def feed_params(location_id: str) -> dict[str, str]:
     filters = {
         "feedType": "ical",
         "filters": {
@@ -179,7 +179,7 @@ async def collect_communico(
     for location_id, name in {"all": "All locations", **branches}.items():
         await asyncio.sleep(1)
         with result.issue_if_fails(name):
-            data = await fetch_bytes(client, f"{base}/feeds", params=_feed_params(location_id))
+            data = await fetch_bytes(client, f"{base}/feeds", params=feed_params(location_id))
             parsed = parse_calendar_events(data, communico_base=base)
             result.records_seen += parsed.records_seen
             result.issues.extend(issue for issue in parsed.issues if issue not in result.issues)

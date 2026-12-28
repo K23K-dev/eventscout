@@ -22,17 +22,17 @@ logger = logging.getLogger(__name__)
 RANKING_LIMIT = 30
 RANK_OFFSET = 60
 
-_WEEKDAY = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
-_MONTH = (
+WEEKDAY = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
+MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
     r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 )
-_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
-_WRITTEN_DATE = rf"{_MONTH}\.?\s+{_DAY}(?:st|nd|rd|th)?" r"(?:,?\s+\d{4})?"
-_ISO_DATE = r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
-_US_DATE = rf"(?:0?[1-9]|1[0-2])/{_DAY}" r"(?:/(?:\d{2}|\d{4}))?"
-_DATES = re.compile(
-    rf"\b(?:{_WEEKDAY}[.,]?\s+)?(?:{_WRITTEN_DATE}|{_ISO_DATE}|{_US_DATE})\b",
+DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+WRITTEN_DATE = rf"{MONTH}\.?\s+{DAY}(?:st|nd|rd|th)?" r"(?:,?\s+\d{4})?"
+ISO_DATE = r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+US_DATE = rf"(?:0?[1-9]|1[0-2])/{DAY}" r"(?:/(?:\d{2}|\d{4}))?"
+DATES = re.compile(
+    rf"\b(?:{WEEKDAY}[.,]?\s+)?(?:{WRITTEN_DATE}|{ISO_DATE}|{US_DATE})\b",
     re.IGNORECASE,
 )
 
@@ -61,9 +61,9 @@ def distinct(events: list[EventResponse]) -> list[EventResponse]:
     kept: list[EventResponse] = []
 
     for event in events:
-        title = _words(_DATES.sub(" ", event.title)) or _words(event.title)
+        title = words(DATES.sub(" ", event.title)) or words(event.title)
         start = event.start_date if event.all_day else event.starts_at
-        venue = _words(event.venue or "")
+        venue = words(event.venue or "")
 
         keys: set[tuple[str, object]] = set()
         if venue:
@@ -77,7 +77,7 @@ def distinct(events: list[EventResponse]) -> list[EventResponse]:
     return kept
 
 
-def _words(value: str) -> str:
+def words(value: str) -> str:
     return " ".join(re.findall(r"\w+", value.casefold()))
 
 
@@ -95,9 +95,7 @@ async def search_events(
             return distinct(await repository.ranked_page(keyword_filters))
 
         async with asyncio.TaskGroup() as tasks:
-            vector_task = tasks.create_task(
-                _vector_ranking(openai, settings, search.query, filters)
-            )
+            vector_task = tasks.create_task(vector_ranking(openai, settings, search.query, filters))
             keyword_ids = await repository.ranked_ids(keyword_filters) if keywords else []
         vector_ids = vector_task.result()
 
@@ -112,7 +110,7 @@ async def search_events(
     return distinct([by_id[event_id] for event_id in ranked_ids if event_id in by_id])
 
 
-async def _vector_ranking(
+async def vector_ranking(
     openai: AsyncOpenAI, settings: Settings, query: str, filters: EventFilters
 ) -> list[UUID]:
     try:

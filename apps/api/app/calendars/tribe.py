@@ -21,31 +21,31 @@ from app.calendars.parsing import (
 from app.calendars.records import ParsedEvent, SourceCollection, issue_message
 from app.models import ATLANTA, EventContent
 
-_TICKET_WORDS = ("eventbrite", "freshtix", "ticket", "register", "rsvp")
-_SELF_GUIDED = re.compile(r"\bself[ -]guided\b", re.IGNORECASE)
-_OPEN_ENDED = re.compile(r"\b(?:any day|any time|at your own pace)\b", re.IGNORECASE)
-_ARTSATL_WEEKLY_SERIES = {"uptown-market-atlanta-2"}
-_ARTSATL_EXCLUDED_SERIES = {
+TICKET_WORDS = ("eventbrite", "freshtix", "ticket", "register", "rsvp")
+SELF_GUIDED = re.compile(r"\bself[ -]guided\b", re.IGNORECASE)
+OPEN_ENDED = re.compile(r"\b(?:any day|any time|at your own pace)\b", re.IGNORECASE)
+ARTSATL_WEEKLY_SERIES = {"uptown-market-atlanta-2"}
+ARTSATL_EXCLUDED_SERIES = {
     "rudolph-the-red-nosed-reindeer-3",
     "attend-inner-views-art-exhibition",
 }
 
 
-def _url(value: object, base: str) -> HttpUrl | None:
+def resolve_url(value: object, base: str) -> HttpUrl | None:
     if not isinstance(value, str) or not value.strip():
         return None
     url = urljoin(base, unescape(value))
     return HttpUrl(url) if urlsplit(url).scheme in {"http", "https"} else None
 
 
-def _utc(value: object) -> datetime:
+def utc(value: object) -> datetime:
     if not isinstance(value, str) or not re.search(r"[ Tt]\d{2}", value):
         raise ValueError("Expected a UTC timestamp with an explicit time")
     parsed = datetime.fromisoformat(value)
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
-def _venue_address(venue: object) -> str:
+def venue_address(venue: object) -> str:
     if not isinstance(venue, dict):
         return ""
 
@@ -58,11 +58,11 @@ def _venue_address(venue: object) -> str:
     return ", ".join(parts)
 
 
-def _parse(event: dict[str, Any], base_url: str, description: str) -> ParsedEvent:
+def parse_event(event: dict[str, Any], base_url: str, description: str) -> ParsedEvent:
     identity = event.get("id")
     if not isinstance(identity, int):
         raise ValueError("Missing stable event ID")
-    source_url = _url(event.get("url"), base_url)
+    source_url = resolve_url(event.get("url"), base_url)
     title = text(event.get("title"))
 
     all_day = event.get("all_day") is True
@@ -72,17 +72,17 @@ def _parse(event: dict[str, Any], base_url: str, description: str) -> ParsedEven
         start_date = datetime.fromisoformat(str(event.get("start_date"))).date()
         end_date = datetime.fromisoformat(str(event.get("end_date"))).date() + timedelta(days=1)
     else:
-        starts_at = _utc(event.get("utc_start_date"))
-        ends_at = _utc(event.get("utc_end_date"))
-        weekly_series = str(event.get("slug")) in _ARTSATL_WEEKLY_SERIES
+        starts_at = utc(event.get("utc_start_date"))
+        ends_at = utc(event.get("utc_end_date"))
+        weekly_series = str(event.get("slug")) in ARTSATL_WEEKLY_SERIES
         if ends_at == starts_at or (weekly_series and ends_at - starts_at > timedelta(days=7)):
             ends_at = None
 
-    location = _venue_address(event.get("venue"))
+    location = venue_address(event.get("venue"))
     website = event.get("website")
     registration = None
-    if isinstance(website, str) and any(word in website.casefold() for word in _TICKET_WORDS):
-        registration = _url(website, str(source_url))
+    if isinstance(website, str) and any(word in website.casefold() for word in TICKET_WORDS):
+        registration = resolve_url(website, str(source_url))
 
     price_status, price_details = cost_price(text(event.get("cost")))
     labels = chain(event.get("categories", []), event.get("tags", []))
@@ -157,13 +157,13 @@ async def collect(
             description = text(item.get("description"))
             title = str(item.get("title", ""))
 
-            if _SELF_GUIDED.search(title) and _OPEN_ENDED.search(description):
+            if SELF_GUIDED.search(title) and OPEN_ENDED.search(description):
                 continue
-            if str(item.get("slug", "")) in _ARTSATL_EXCLUDED_SERIES or city in excluded_cities:
+            if str(item.get("slug", "")) in ARTSATL_EXCLUDED_SERIES or city in excluded_cities:
                 continue
 
             with result.issue_if_fails(str(item.get("id", ""))):
-                result.events.append(_parse(item, api_url, description))
+                result.events.append(parse_event(item, api_url, description))
 
         if page >= pages:
             break

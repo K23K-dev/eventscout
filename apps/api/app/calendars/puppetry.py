@@ -12,23 +12,23 @@ from app.calendars.records import ParsedEvent, SourceCollection
 from app.models import ATLANTA, EventContent
 
 CALENDAR_URL = "https://puppet.org/calendar"
-_ACTIVITIES = {"Puppet Shows", "Special Events", "Workshops & Classes"}
+ACTIVITIES = {"Puppet Shows", "Special Events", "Workshops & Classes"}
 
 
-def _link(card: Tag, selector: str) -> str:
+def link(card: Tag, selector: str) -> str:
     anchor = card.select_one(selector)
     if anchor is None or not isinstance(href := anchor.get("href"), str):
         raise ValueError("Missing published performance link")
     return urljoin(CALENDAR_URL, href)
 
 
-def _performance(card: Tag) -> ParsedEvent:
-    booking = _link(card, "a.calendar-event-popover__primary[href]")
+def performance(card: Tag) -> ParsedEvent:
+    booking = link(card, "a.calendar-event-popover__primary[href]")
     booking_id = re.fullmatch(r"/Booking/([A-Za-z0-9]{16,80})/?", urlsplit(booking).path)
     if booking_id is None:
         raise ValueError("Missing stable published booking identity")
 
-    program = _link(card, "a.calendar-event-popover__secondary[href]")
+    program = link(card, "a.calendar-event-popover__secondary[href]")
     published = text(card, ".calendar-event-popover__date")
     starts_at = datetime.strptime(published, "%A, %B %d, %Y at %I:%M %p").replace(tzinfo=ATLANTA)
     summary = text(card, ".calendar-event-popover__summary")
@@ -52,14 +52,14 @@ def _performance(card: Tag) -> ParsedEvent:
     )
 
 
-def _month(html: bytes, result: SourceCollection) -> None:
+def parse_month(html: bytes, result: SourceCollection) -> None:
     cards = BeautifulSoup(html, "html.parser").select("article.calendar-event-popover")
     result.records_seen += len(cards)
     for card in cards:
-        if text(card, ".calendar-event-popover__type") not in _ACTIVITIES:
+        if text(card, ".calendar-event-popover__type") not in ACTIVITIES:
             continue
         with result.issue_if_fails(text(card, "h3") or None):
-            result.events.append(_performance(card))
+            result.events.append(performance(card))
 
 
 async def collect(
@@ -75,5 +75,5 @@ async def collect(
             "&audience=all&eventType=all&timeOfDay=all&accessibility=all"
         )
         with result.issue_if_fails(f"{month:%B %Y}"):
-            _month(await fetch_bytes(client, feed_url), result)
+            parse_month(await fetch_bytes(client, feed_url), result)
     return result

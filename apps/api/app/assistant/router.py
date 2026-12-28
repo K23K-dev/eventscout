@@ -18,7 +18,7 @@ from app.settings import Settings
 
 logger = logging.getLogger(__name__)
 
-_FAILED = "Something went wrong answering that. Please try again."
+FAILED = "Something went wrong answering that. Please try again."
 BearerToken = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 
 
@@ -36,7 +36,7 @@ class TurnRequest(BaseModel):
         return value
 
 
-def _sign_in_dependency(supabase_url: str | None) -> Callable[[BearerToken], Awaitable[None]]:
+def sign_in_dependency(supabase_url: str | None) -> Callable[[BearerToken], Awaitable[None]]:
     issuer = f"{(supabase_url or '').rstrip('/')}/auth/v1"
     keys = None
     if supabase_url:
@@ -68,7 +68,7 @@ def _sign_in_dependency(supabase_url: str | None) -> Callable[[BearerToken], Awa
 
 def create_assistant_router(settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api")
-    signed_in = _sign_in_dependency(settings.supabase_url)
+    signed_in = sign_in_dependency(settings.supabase_url)
     turn_slots = asyncio.Semaphore(2)
     graph = build_graph(settings)
 
@@ -108,7 +108,7 @@ def create_assistant_router(settings: Settings) -> APIRouter:
                     raise RuntimeError("Chat workflow ended without an answer")
         except Exception:
             logger.exception("Chat turn failed")
-            yield ServerSentEvent(event="error", data={"message": _FAILED})
+            yield ServerSentEvent(event="error", data={"message": FAILED})
             return
 
         yield ServerSentEvent(event="answer", data=answer)

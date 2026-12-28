@@ -69,9 +69,9 @@ The JSON report and workflow summary show records seen, distinct accepted IDs an
 SOURCES (calendars/sources.py)
   │  collect every calendar concurrently           adapters → SourceCollection
   ▼
-last copy per event ID                            importer._collect
+last copy per event ID                            importer.collect
   │  look up this batch by calendar and ID         EventStore.stored
-  │  keep the window and already-stored events      importer._groups
+  │  keep the window and already-stored events      importer.prepare_groups
   ▼
 cross-calendar matching                            matching.group_events
   │  one group per real-world event
@@ -173,7 +173,7 @@ Calendars describe events inconsistently, and some barely at all. So each listed
 
 ### What gets embedded
 
-`_Upsert.embedding_text` describes what an event is about, in this order: title, the summary and topics, venue, source tags, audience, and the first 6,000 characters of the description. Dates, prices and formats stay out of the text and go into metadata:
+`Upsert.embedding_text` describes what an event is about, in this order: title, the summary and topics, venue, source tags, audience, and the first 6,000 characters of the description. Dates, prices and formats stay out of the text and go into metadata:
 
 | Metadata | Used for |
 | --- | --- |
@@ -209,7 +209,7 @@ The catalog reads one view, `eventscout.event_cards`, and `EventRepository` (`ca
   1. keyword rank, when there are keywords: `ts_rank_cd` over a weighted, generated `search_document` (title, then venue, then description)
   2. events starting in the window before ones already running, so months-long exhibitions don't fill the first page
   3. start time, then ID, which keeps paging stable
-- **Plain conditions.** `_where` adds one condition per filter, and the count and the page share them, so the total counts exactly what's listed.
+- **Plain conditions.** `build_where` adds one condition per filter, and the count and the page share them, so the total counts exactly what's listed.
 - **For the chat,** `get_many` checks the fused IDs against the date, region, format, price and topic filters. A vector match can qualify without matching the keywords.
 
 Each request opens its own connection. A 5-second statement timeout and an 8-second overall timeout keep a slow database from tying up the server. Any database failure becomes a 503, which the web app shows as a retryable state. `EventResponse` is `EventContent` plus `id`, `sources`, `summary`, `topics` and `image_url`: the same shape the chat streams in its event cards.
