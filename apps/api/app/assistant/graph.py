@@ -66,6 +66,7 @@ def build_graph(settings: Settings) -> CompiledStateGraph[Turn, ChatContext, Tur
         intent = await runtime.context.parse_intent(previous)
         if intent.clarification:
             return {"answer": Answer(clarification=intent.clarification, search=previous)}
+
         search = intent.model_dump(exclude={"clarification"})
         return {"search": SearchState.model_validate(search)}
 
@@ -76,13 +77,16 @@ def build_graph(settings: Settings) -> CompiledStateGraph[Turn, ChatContext, Tur
     async def explain(state: Turn, runtime: Runtime[ChatContext]) -> Turn:
         if not state["evidence"]:
             return {"draft": None}
+
         candidates = [event_evidence(n, event) for n, event in enumerate(state["evidence"], start=1)]
         context = {"search": describe_search(state["search"]), "candidates": candidates}
+
         try:
             draft = await runtime.context.structured(INSTRUCTIONS, context, Draft, 30)
         except (OpenAIError, TimeoutError, ValueError) as exc:
             logger.warning("Answer drafting failed (%s)", type(exc).__name__)
             draft = None
+
         return {"draft": draft}
 
     graph = StateGraph(Turn, context_schema=ChatContext)
@@ -91,12 +95,8 @@ def build_graph(settings: Settings) -> CompiledStateGraph[Turn, ChatContext, Tur
     graph.add_edge(START, "parse")
     graph.add_conditional_edges("parse", lambda turn: END if "answer" in turn else "retrieve")
     graph.add_edge("validate", END)
+
     return graph.compile()
-
-
-def closest_matches(search: SearchState, evidence: list[EventResponse]) -> Turn:
-    note = "A written summary isn't available right now; these are the closest matches."
-    return {"answer": Answer(search=search, cards=evidence[:MAX_CARDS], note=note)}
 
 
 def validate(state: Turn) -> Turn:
@@ -128,6 +128,11 @@ def validate(state: Turn) -> Turn:
     return {"answer": Answer(search=search, reply=reply, cards=cards)}
 
 
+def closest_matches(search: SearchState, evidence: list[EventResponse]) -> Turn:
+    note = "A written summary isn't available right now; these are the closest matches."
+    return {"answer": Answer(search=search, cards=evidence[:MAX_CARDS], note=note)}
+
+
 def describe_search(search: SearchState) -> dict[str, Any]:
     return {
         "looking_for": search.query or "any events",
@@ -148,8 +153,10 @@ def event_evidence(number: int, event: EventResponse) -> dict[str, Any]:
         "about": event.description[:600],
         "published_by": event.sources[0].publisher if event.sources else None,
     }
+
     if event.status == "cancelled":
         fields["cancelled"] = True
+
     return fields
 
 

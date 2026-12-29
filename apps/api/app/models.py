@@ -99,6 +99,7 @@ class EventContent(FrozenModel):
         title = data.get("title", "")
         if isinstance(title, str) and re.match(r"[\s*(\[]*(?:cancelled|canceled)\b", title, re.IGNORECASE):
             return {**data, "status": "cancelled"}
+
         return data
 
     # Check that each event uses the right time fields and ends after it starts
@@ -141,6 +142,8 @@ class EventContent(FrozenModel):
                 datetime.combine(self.start_date, time.min, zone),
                 datetime.combine(end, time.min, zone),
             )
+
         if self.starts_at is None:
             return None
+
         return self.starts_at, self.ends_at or self.starts_at  # No end means a point event

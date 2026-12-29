@@ -12,17 +12,95 @@ from app.calendars.parsing import fetch_bytes, location_kind
 from app.calendars.records import ParsedEvent, SourceCollection
 from app.models import ATLANTA, EventContent
 
+COLLEGE_TEAM = re.compile(
+    r"(?:Georgia State University|Kennesaw State University|Agnes Scott College) "
+    r"(?:Men['’]s|Women['’]s|Football|Volleyball|Baseball|Softball|Beach Volleyball)\b",
+    re.IGNORECASE,
+)
+LOCAL_CITIES = (
+    "Alpharetta",
+    "Atlanta",
+    "Carrollton",
+    "Clarkston",
+    "College Park",
+    "Decatur",
+    "Dunwoody",
+    "East Point",
+    "Fairburn",
+    "Fairbuurn",
+    "Johns Creek",
+    "Kennesaw",
+    "Marietta",
+    "Roswell",
+    "Smyrna",
+)
+CITY_NAMES = "|".join(map(re.escape, LOCAL_CITIES))
+LOCAL_VENUE = re.compile(rf"(?:{CITY_NAMES})\b", re.IGNORECASE)
 
-def calendar_text(event: Event, key: str) -> str:
-    value = event.get(key)
-    if isinstance(value, list):
-        raise ValueError(f"Repeated {key} property")
-    return str(value).strip() if value is not None else ""
+LIBRARY_URLS = {
+    "dekalb": "https://events.dekalblibrary.org",
+    "gwinnettpl": "https://gwinnettpl.libnet.info",
+}
 
 
-def calendar_date(event: Event, key: str) -> date | None:
-    value: object = event.decoded(key, None)
-    return value if isinstance(value, date) else None
+async def collect_localist(
+    client: httpx.AsyncClient,
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    url: str,
+) -> SourceCollection:
+    data = await fetch_bytes(client, url)
+    parsed = parse_calendar_events(data)
+    parsed.events = [event for event in parsed.events if include_localist_event(event)]
+    return parsed
+
+
+async def collect_communico(
+    client: httpx.AsyncClient,
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    library: str,
+) -> SourceCollection:
+    base = LIBRARY_URLS[library]
+    locations = await fetch_bytes(client, f"https://api.communico.co/v1/{library}/locations")
+    branches = {str(location["id"]): str(location["name"]) for location in json.loads(locations)}
+    result = SourceCollection()
+
+    for location_id, name in {"all": "All locations", **branches}.items():
+        await asyncio.sleep(1)
+        with result.issue_if_fails(name):
+            data = await fetch_bytes(client, f"{base}/feeds", params=feed_params(location_id))
+            parsed = parse_calendar_events(data, communico_base=base)
+
+            result.records_seen += parsed.records_seen
+            result.issues.extend(issue for issue in parsed.issues if issue not in result.issues)
+            result.events.extend(parsed.events)
+
+    return result
+
+
+def parse_calendar_events(data: bytes, *, communico_base: str | None = None) -> SourceCollection:
+    try:
+        calendar = Calendar.from_ical(data)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Publisher returned invalid iCalendar data") from exc
+
+    result = SourceCollection()
+    for part in calendar.walk("VEVENT"):
+        if not isinstance(part, Event):
+            continue
+        if communico_base and not (str(part.get("UID", "")) or str(part.get("SUMMARY", ""))):
+            continue
+
+        result.records_seen += 1
+        with result.issue_if_fails(str(part.get("UID", "")) or None):
+            if any(key in part for key in ("RRULE", "RDATE", "EXDATE", "RECURRENCE-ID")):
+                raise ValueError("Unexpanded calendar recurrence is unsupported")
+            result.events.append(calendar_event(part, communico_base))
+
+    return result
 
 
 def calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
@@ -35,6 +113,7 @@ def calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
     venue = calendar_text(event, "LOCATION")
     if communico_base:
         venue = venue.strip(" -")
+
         if isinstance(starts, datetime) and isinstance(ends, datetime):
             local_start = starts.astimezone(ATLANTA)
             local_end = ends.astimezone(ATLANTA)
@@ -65,86 +144,26 @@ def calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
 
     if uid is None:
         uid = calendar_text(event, "UID")
+
     return ParsedEvent(uid, content)
-
-
-def parse_calendar_events(data: bytes, *, communico_base: str | None = None) -> SourceCollection:
-    try:
-        calendar = Calendar.from_ical(data)
-    except (ValueError, TypeError) as exc:
-        raise ValueError("Publisher returned invalid iCalendar data") from exc
-    result = SourceCollection()
-    for part in calendar.walk("VEVENT"):
-        if not isinstance(part, Event):
-            continue
-        if communico_base and not (str(part.get("UID", "")) or str(part.get("SUMMARY", ""))):
-            continue
-        result.records_seen += 1
-        with result.issue_if_fails(str(part.get("UID", "")) or None):
-            if any(key in part for key in ("RRULE", "RDATE", "EXDATE", "RECURRENCE-ID")):
-                raise ValueError("Unexpanded calendar recurrence is unsupported")
-            result.events.append(calendar_event(part, communico_base))
-    return result
-
-
-COLLEGE_TEAM = re.compile(
-    r"(?:Georgia State University|Kennesaw State University|Agnes Scott College) "
-    r"(?:Men['’]s|Women['’]s|Football|Volleyball|Baseball|Softball|Beach Volleyball)\b",
-    re.IGNORECASE,
-)
-LOCAL_CITIES = (
-    "Alpharetta",
-    "Atlanta",
-    "Carrollton",
-    "Clarkston",
-    "College Park",
-    "Decatur",
-    "Dunwoody",
-    "East Point",
-    "Fairburn",
-    "Fairbuurn",
-    "Johns Creek",
-    "Kennesaw",
-    "Marietta",
-    "Roswell",
-    "Smyrna",
-)
-CITY_NAMES = "|".join(map(re.escape, LOCAL_CITIES))
-LOCAL_VENUE = re.compile(rf"(?:{CITY_NAMES})\b", re.IGNORECASE)
 
 
 def include_localist_event(event: ParsedEvent) -> bool:
     content = event.content
     title = content.title.casefold()
     tags = {tag.casefold() for tag in content.tags}
+
     if tags.intersection({"academic calendar", "academic dates"}):
         return False
     if content.all_day and not content.venue:
         return False
+
     if title.endswith(("rehearsal", "practice")):
         return "open to the public" in content.description.casefold()
     if COLLEGE_TEAM.match(title):
         return LOCAL_VENUE.match(content.venue or "") is not None
+
     return True
-
-
-async def collect_localist(
-    client: httpx.AsyncClient,
-    *,
-    window_start: datetime,
-    window_end: datetime,
-    url: str,
-) -> SourceCollection:
-    data = await fetch_bytes(client, url)
-    parsed = parse_calendar_events(data)
-    parsed.events = [event for event in parsed.events if include_localist_event(event)]
-    return parsed
-
-
-LIBRARY_URLS = {
-    "dekalb": "https://events.dekalblibrary.org",
-    "gwinnettpl": "https://gwinnettpl.libnet.info",
-}
 
 
 def feed_params(location_id: str) -> dict[str, str]:
@@ -159,27 +178,18 @@ def feed_params(location_id: str) -> dict[str, str]:
             "days": 1,
         },
     }
+
     payload = json.dumps(filters, separators=(",", ":")).encode()
     return {"data": base64.b64encode(payload).decode()}
 
 
-async def collect_communico(
-    client: httpx.AsyncClient,
-    *,
-    window_start: datetime,
-    window_end: datetime,
-    library: str,
-) -> SourceCollection:
-    base = LIBRARY_URLS[library]
-    locations = await fetch_bytes(client, f"https://api.communico.co/v1/{library}/locations")
-    branches = {str(location["id"]): str(location["name"]) for location in json.loads(locations)}
-    result = SourceCollection()
-    for location_id, name in {"all": "All locations", **branches}.items():
-        await asyncio.sleep(1)
-        with result.issue_if_fails(name):
-            data = await fetch_bytes(client, f"{base}/feeds", params=feed_params(location_id))
-            parsed = parse_calendar_events(data, communico_base=base)
-            result.records_seen += parsed.records_seen
-            result.issues.extend(issue for issue in parsed.issues if issue not in result.issues)
-            result.events.extend(parsed.events)
-    return result
+def calendar_text(event: Event, key: str) -> str:
+    value = event.get(key)
+    if isinstance(value, list):
+        raise ValueError(f"Repeated {key} property")
+    return str(value).strip() if value is not None else ""
+
+
+def calendar_date(event: Event, key: str) -> date | None:
+    value: object = event.decoded(key, None)
+    return value if isinstance(value, date) else None

@@ -28,16 +28,19 @@ const toggleFilters = [
 export function Discover() {
   const [searchParams, setSearchParams] = useSearchParams()
   const resultsHeading = useRef<HTMLHeadingElement>(null)
+
   const params = new URLSearchParams()
   for (const key of filterKeys) {
     const value = searchParams.get(key)?.trim()
     if (value) params.set(key, value)
   }
   params.set('page_size', '24')
+
   const query = useQuery({
     queryKey: ['events', params.toString()],
     queryFn: ({ signal }) => fetchEvents(params, signal),
   })
+
   const { start, end } = dateWindow(params)
   const hasFilters = filterKeys.some(key => key !== 'page' && params.has(key))
   const keywords = params.get('q') || ''
@@ -46,10 +49,12 @@ export function Discover() {
   function apply(values: Record<string, string>) {
     const next = new URLSearchParams(searchParams)
     if (values.page === undefined) next.delete('page')
+
     for (const [key, value] of Object.entries(values)) {
       if (value.trim()) next.set(key, value.trim())
       else next.delete(key)
     }
+
     setSearchParams(next)
     focusResults()
   }

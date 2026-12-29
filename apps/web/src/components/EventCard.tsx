@@ -15,29 +15,49 @@ const priceTags: Partial<Record<Event['price_status'], string>> = {
 
 const onPicture = 'border-transparent bg-background/85 backdrop-blur'
 
-function PriceBadge({ event, className }: { event: Event; className?: string }) {
-  const price = priceTags[event.price_status]
-  if (!price) return null
+export function EventCard({ event, number }: { event: Event; number?: number }) {
+  const [now] = useState(Date.now)
   return (
-    <Badge
-      className={cn(
-        event.price_status === 'free'
-          ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
-          : 'text-muted-foreground',
-        className,
-      )}
-    >
-      {price}
-    </Badge>
+    <article className="relative flex min-w-0 items-start gap-3 rounded-lg border bg-card p-3 transition-colors hover:bg-accent/40 has-[a:focus-visible]:ring-[3px] has-[a:focus-visible]:ring-ring/50">
+      <Cover event={event} className="size-10 shrink-0 rounded-md border" iconClassName="size-4" />
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+          {number !== undefined && (
+            <span className="flex size-4 items-center justify-center rounded-sm bg-secondary text-[10px] font-semibold text-foreground">
+              {number}
+            </span>
+          )}
+          {whenLabel(event, now)}
+        </p>
+        <EventTitle event={event} className="mt-0.5" />
+        <div className="mt-1">
+          <Venue event={event} />
+        </div>
+      </div>
+      <PriceBadge event={event} />
+    </article>
   )
 }
 
-export function TopicBadge({ topic, className }: { topic: Topic; className?: string }) {
+export function EventTile({ event }: { event: Event }) {
+  const [now] = useState(Date.now)
   return (
-    <Badge className={cn('gap-1 font-normal text-muted-foreground', className)}>
-      {createElement(topic.icon, { style: { color: topic.color }, 'aria-hidden': true })}
-      {topic.label}
-    </Badge>
+    <article className="relative flex flex-col overflow-hidden rounded-lg border bg-card transition-colors hover:border-primary/40 has-[a:focus-visible]:ring-[3px] has-[a:focus-visible]:ring-ring/50">
+      <div className="relative">
+        <Cover event={event} className="aspect-video w-full" iconClassName="size-10" />
+        <div className="absolute top-2 left-2 flex gap-1.5">
+          {event.topics.length > 0 && <TopicBadge topic={topicOf(event)} className={onPicture} />}
+          <PriceBadge event={event} className={onPicture} />
+        </div>
+      </div>
+      <div className="flex flex-1 flex-col p-3.5">
+        <p className="text-xs font-medium text-primary tabular-nums">{whenLabel(event, now)}</p>
+        <EventTitle event={event} className="mt-1 line-clamp-2" />
+        <div className="mt-auto pt-2">
+          <Venue event={event} />
+        </div>
+      </div>
+    </article>
   )
 }
 
@@ -64,6 +84,7 @@ export function Cover({
       />
     )
   }
+
   const topic = topicOf(event)
   return (
     <div
@@ -76,16 +97,29 @@ export function Cover({
   )
 }
 
-function Venue({ event }: { event: Event }) {
-  const source = event.sources[0]?.publisher
+export function TopicBadge({ topic, className }: { topic: Topic; className?: string }) {
   return (
-    <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <MapPin className="size-3 shrink-0" aria-hidden="true" />
-      <span className="truncate">
-        {event.venue || locationLabels[event.location_kind]}
-        {source && ` · ${source}`}
-      </span>
-    </p>
+    <Badge className={cn('gap-1 font-normal text-muted-foreground', className)}>
+      {createElement(topic.icon, { style: { color: topic.color }, 'aria-hidden': true })}
+      {topic.label}
+    </Badge>
+  )
+}
+
+function PriceBadge({ event, className }: { event: Event; className?: string }) {
+  const price = priceTags[event.price_status]
+  if (!price) return null
+  return (
+    <Badge
+      className={cn(
+        event.price_status === 'free'
+          ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+          : 'text-muted-foreground',
+        className,
+      )}
+    >
+      {price}
+    </Badge>
   )
 }
 
@@ -104,48 +138,15 @@ function EventTitle({ event, className }: { event: Event; className: string }) {
   )
 }
 
-export function EventTile({ event }: { event: Event }) {
-  const [now] = useState(Date.now)
+function Venue({ event }: { event: Event }) {
+  const source = event.sources[0]?.publisher
   return (
-    <article className="relative flex flex-col overflow-hidden rounded-lg border bg-card transition-colors hover:border-primary/40 has-[a:focus-visible]:ring-[3px] has-[a:focus-visible]:ring-ring/50">
-      <div className="relative">
-        <Cover event={event} className="aspect-video w-full" iconClassName="size-10" />
-        <div className="absolute top-2 left-2 flex gap-1.5">
-          {event.topics.length > 0 && <TopicBadge topic={topicOf(event)} className={onPicture} />}
-          <PriceBadge event={event} className={onPicture} />
-        </div>
-      </div>
-      <div className="flex flex-1 flex-col p-3.5">
-        <p className="text-xs font-medium text-primary tabular-nums">{whenLabel(event, now)}</p>
-        <EventTitle event={event} className="mt-1 line-clamp-2" />
-        <div className="mt-auto pt-2">
-          <Venue event={event} />
-        </div>
-      </div>
-    </article>
-  )
-}
-
-export function EventCard({ event, number }: { event: Event; number?: number }) {
-  const [now] = useState(Date.now)
-  return (
-    <article className="relative flex min-w-0 items-start gap-3 rounded-lg border bg-card p-3 transition-colors hover:bg-accent/40 has-[a:focus-visible]:ring-[3px] has-[a:focus-visible]:ring-ring/50">
-      <Cover event={event} className="size-10 shrink-0 rounded-md border" iconClassName="size-4" />
-      <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-          {number !== undefined && (
-            <span className="flex size-4 items-center justify-center rounded-sm bg-secondary text-[10px] font-semibold text-foreground">
-              {number}
-            </span>
-          )}
-          {whenLabel(event, now)}
-        </p>
-        <EventTitle event={event} className="mt-0.5" />
-        <div className="mt-1">
-          <Venue event={event} />
-        </div>
-      </div>
-      <PriceBadge event={event} />
-    </article>
+    <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <MapPin className="size-3 shrink-0" aria-hidden="true" />
+      <span className="truncate">
+        {event.venue || locationLabels[event.location_kind]}
+        {source && ` · ${source}`}
+      </span>
+    </p>
   )
 }

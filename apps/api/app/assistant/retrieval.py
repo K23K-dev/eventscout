@@ -37,50 +37,6 @@ DATES = re.compile(
 )
 
 
-def fuse(*rankings: list[UUID]) -> list[UUID]:
-    scores: defaultdict[UUID, float] = defaultdict(float)
-    for ranking in rankings:
-        for rank, event_id in enumerate(ranking, start=1):
-            scores[event_id] += 1 / (RANK_OFFSET + rank)
-
-    return sorted(scores, key=lambda event_id: (-scores[event_id], str(event_id)))
-
-
-def vector_filter(filters: EventFilters) -> dict[str, Any]:
-    start, end = filters.window()
-    exact = filters.model_dump(include=set(EXACT_FILTERS), exclude_none=True)
-    return {
-        "starts_at": {"$lt": int(end.timestamp())},
-        "ends_at": {"$gte": int(start.timestamp())},
-        **{name: {"$eq": value} for name, value in exact.items()},
-    }
-
-
-def distinct(events: list[EventResponse]) -> list[EventResponse]:
-    seen: set[tuple[str, object]] = set()
-    kept: list[EventResponse] = []
-
-    for event in events:
-        title = words(DATES.sub(" ", event.title)) or words(event.title)
-        start = event.start_date if event.all_day else event.starts_at
-        venue = words(event.venue or "")
-
-        keys: set[tuple[str, object]] = set()
-        if venue:
-            keys.add((title, venue))
-        if start and not event.has_room:
-            keys.add((title, start))
-
-        if keys.isdisjoint(seen):
-            kept.append(event)
-            seen.update(keys)
-    return kept
-
-
-def words(value: str) -> str:
-    return " ".join(re.findall(r"\w+", value.casefold()))
-
-
 async def search_events(settings: Settings, openai: AsyncOpenAI, search: SearchState) -> list[EventResponse]:
     filters = search.filters()
     query = search.query.strip()
@@ -133,9 +89,57 @@ async def vector_ranking(openai: AsyncOpenAI, settings: Settings, query: str, fi
         return []
 
     ids = []
+
     for match in matches.matches:
         try:
             ids.append(UUID(match.id))
         except ValueError:
             logger.warning("Skipping vector match with an invalid event ID")
+
     return ids
+
+
+def vector_filter(filters: EventFilters) -> dict[str, Any]:
+    start, end = filters.window()
+    exact = filters.model_dump(include=set(EXACT_FILTERS), exclude_none=True)
+    return {
+        "starts_at": {"$lt": int(end.timestamp())},
+        "ends_at": {"$gte": int(start.timestamp())},
+        **{name: {"$eq": value} for name, value in exact.items()},
+    }
+
+
+def fuse(*rankings: list[UUID]) -> list[UUID]:
+    scores: defaultdict[UUID, float] = defaultdict(float)
+
+    for ranking in rankings:
+        for rank, event_id in enumerate(ranking, start=1):
+            scores[event_id] += 1 / (RANK_OFFSET + rank)
+
+    return sorted(scores, key=lambda event_id: (-scores[event_id], str(event_id)))
+
+
+def distinct(events: list[EventResponse]) -> list[EventResponse]:
+    seen: set[tuple[str, object]] = set()
+    kept: list[EventResponse] = []
+
+    for event in events:
+        title = words(DATES.sub(" ", event.title)) or words(event.title)
+        start = event.start_date if event.all_day else event.starts_at
+        venue = words(event.venue or "")
+
+        keys: set[tuple[str, object]] = set()
+        if venue:
+            keys.add((title, venue))
+        if start and not event.has_room:
+            keys.add((title, start))
+
+        if keys.isdisjoint(seen):
+            kept.append(event)
+            seen.update(keys)
+
+    return kept
+
+
+def words(value: str) -> str:
+    return " ".join(re.findall(r"\w+", value.casefold()))

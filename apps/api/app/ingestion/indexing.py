@@ -38,6 +38,7 @@ class Upsert:
         summary, topics = self.summary, self.topics
         if summary is None and (fresh := generated.get(self.content_hash)):
             summary, topics = fresh.summary, tuple(fresh.topics)
+
         lines = [
             content.title,
             f"Summary: {summary}" if summary else "",
@@ -47,6 +48,7 @@ class Upsert:
             f"Audience: {', '.join(content.audience)}" if content.audience else "",
             content.description[:6000],
         ]
+
         return "\n".join(line for line in lines if line)
 
     def document(self, embedding: list[float]) -> dict[str, Any]:
@@ -69,72 +71,9 @@ class Batch:
     unsummarized: dict[str, str] = field(default_factory=dict)
 
 
-async def next_batch(connection: AsyncConnection[dict[str, Any]]) -> list[dict[str, Any]]:
-    cursor = await connection.execute(
-        """SELECT j.id AS job_id, j.event_id, j.content_version AS job_version,
-                  j.operation, e.*, x.summary, x.topics
-           FROM eventscout.index_jobs j
-           LEFT JOIN eventscout.event_occurrences e ON e.id = j.event_id
-           LEFT JOIN eventscout.event_enrichments x
-             ON x.content_hash = e.content_hash AND x.prompt_version = %s
-           WHERE j.status <> 'succeeded'
-           ORDER BY j.created_at, j.id LIMIT 50""",
-        (PROMPT_VERSION,),
-    )
-    return await cursor.fetchall()
-
-
-def plan_batch(jobs: list[dict[str, Any]], now: datetime) -> Batch:
-    batch = Batch()
-    for row in jobs:
-        if row["id"] is None:
-            raise KeyError(row["event_id"])
-        if row["content_version"] != row["job_version"]:
-            continue
-
-        fields = {name: row[name] for name in EventContent.model_fields}
-        content = EventContent.model_validate(fields)
-        bounds = content.bounds()
-        if (
-            row["operation"] == "delete"
-            or row["merged_into"] is not None
-            or content.status == "cancelled"
-            or bounds is None
-            or bounds[1] <= now
-        ):
-            batch.removals.append(str(row["id"]))
-            continue
-
-        item = Upsert(
-            event_id=str(row["id"]),
-            content_hash=row["content_hash"],
-            content=content,
-            bounds=bounds,
-            summary=row["summary"],
-            topics=tuple(row["topics"] or ()),
-        )
-        batch.upserts.append(item)
-        if item.summary is None:
-            batch.unsummarized[item.content_hash] = listing_json(row["title"], row["tags"], row["description"])
-    return batch
-
-
-async def write_vectors(openai: AsyncOpenAI, index: AsyncIndex, batch: Batch, generated: dict[str, Enrichment]) -> None:
-    if batch.upserts:
-        response = await openai.embeddings.create(
-            model=EMBEDDING_MODEL,
-            input=[item.embedding_text(generated) for item in batch.upserts],
-        )
-
-        documents = [item.document(vector.embedding) for item, vector in zip(batch.upserts, response.data, strict=True)]
-        await index.documents.upsert(namespace=NAMESPACE, documents=documents)
-
-    if batch.removals:
-        await index.documents.delete(namespace=NAMESPACE, ids=batch.removals)
-
-
 async def run_indexing(settings: Settings) -> IndexReport:
     report = IndexReport()
+
     async with (
         stage_connection(settings, "search-index") as connection,
         AsyncOpenAI(api_key=settings.openai_api_key.get_secret_value()) as openai,
@@ -163,4 +102,73 @@ async def run_indexing(settings: Settings) -> IndexReport:
             report.embedded += len(batch.upserts)
             report.removed += len(batch.removals)
             logger.info("Indexed %s events, %s new summaries", report.embedded, report.enriched)
+
     return report
+
+
+async def next_batch(connection: AsyncConnection[dict[str, Any]]) -> list[dict[str, Any]]:
+    cursor = await connection.execute(
+        """SELECT j.id AS job_id, j.event_id, j.content_version AS job_version,
+                  j.operation, e.*, x.summary, x.topics
+           FROM eventscout.index_jobs j
+           LEFT JOIN eventscout.event_occurrences e ON e.id = j.event_id
+           LEFT JOIN eventscout.event_enrichments x
+             ON x.content_hash = e.content_hash AND x.prompt_version = %s
+           WHERE j.status <> 'succeeded'
+           ORDER BY j.created_at, j.id LIMIT 50""",
+        (PROMPT_VERSION,),
+    )
+
+    return await cursor.fetchall()
+
+
+def plan_batch(jobs: list[dict[str, Any]], now: datetime) -> Batch:
+    batch = Batch()
+
+    for row in jobs:
+        if row["id"] is None:
+            raise KeyError(row["event_id"])
+        if row["content_version"] != row["job_version"]:
+            continue
+
+        fields = {name: row[name] for name in EventContent.model_fields}
+        content = EventContent.model_validate(fields)
+        bounds = content.bounds()
+
+        if (
+            row["operation"] == "delete"
+            or row["merged_into"] is not None
+            or content.status == "cancelled"
+            or bounds is None
+            or bounds[1] <= now
+        ):
+            batch.removals.append(str(row["id"]))
+            continue
+
+        item = Upsert(
+            event_id=str(row["id"]),
+            content_hash=row["content_hash"],
+            content=content,
+            bounds=bounds,
+            summary=row["summary"],
+            topics=tuple(row["topics"] or ()),
+        )
+        batch.upserts.append(item)
+        if item.summary is None:
+            batch.unsummarized[item.content_hash] = listing_json(row["title"], row["tags"], row["description"])
+
+    return batch
+
+
+async def write_vectors(openai: AsyncOpenAI, index: AsyncIndex, batch: Batch, generated: dict[str, Enrichment]) -> None:
+    if batch.upserts:
+        response = await openai.embeddings.create(
+            model=EMBEDDING_MODEL,
+            input=[item.embedding_text(generated) for item in batch.upserts],
+        )
+
+        documents = [item.document(vector.embedding) for item, vector in zip(batch.upserts, response.data, strict=True)]
+        await index.documents.upsert(namespace=NAMESPACE, documents=documents)
+
+    if batch.removals:
+        await index.documents.delete(namespace=NAMESPACE, ids=batch.removals)

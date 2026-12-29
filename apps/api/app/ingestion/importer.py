@@ -36,6 +36,33 @@ class ImportReport:
         return bool(self.sources) and all(source.failed for source in self.sources)
 
 
+async def run_import(settings: Settings) -> ImportReport:
+    start = datetime.now(UTC)
+    end = start + timedelta(days=90)
+
+    async with stage_connection(settings, "catalog-import") as connection:
+        store = EventStore(connection)
+        source_ids = await store.upsert_sources([source.config for source in SOURCES])
+
+        observations, reports = await collect(start, end, source_ids)
+        observed_at = datetime.now(UTC)
+
+        stored = await store.stored(observations)
+        groups, unique_events = prepare_groups(observations, stored, start, end)
+
+        async def write_groups(assigned: list[list[Observation]]) -> None:
+            async with settings.connect() as writer:
+                writer_store = EventStore(writer)
+                for group in assigned:
+                    await writer_store.upsert_group(group, stored, observed_at)
+
+        async with asyncio.TaskGroup() as tasks:
+            for index in range(min(MAX_WRITERS, len(groups))):
+                tasks.create_task(write_groups(groups[index::MAX_WRITERS]))
+
+    return ImportReport(sources=reports, unique_events=unique_events)
+
+
 async def collect(
     start: datetime,
     end: datetime,
@@ -83,42 +110,18 @@ def prepare_groups(
     start: datetime,
     end: datetime,
 ) -> tuple[list[list[Observation]], int]:
-    def overlaps(item: Observation) -> bool:
-        return in_window(item.event.content, start, end)
-
-    eligible = [item for item in observations if item.key in stored or overlaps(item)]
+    eligible = [item for item in observations if item.key in stored or in_window(item.event.content, start, end)]
     groups = group_events(eligible, stored)
 
     unique_events = 0
     for group in groups:
         primary = group[0]
-        if primary.event.content.status != "scheduled":
+        content = primary.event.content
+
+        if content.status != "scheduled":
             continue
-        if primary.key in stored and not overlaps(primary):
+        if primary.key in stored and not in_window(content, start, end):
             continue
         unique_events += 1
 
     return groups, unique_events
-
-
-async def run_import(settings: Settings) -> ImportReport:
-    start = datetime.now(UTC)
-    end = start + timedelta(days=90)
-    async with stage_connection(settings, "catalog-import") as connection:
-        store = EventStore(connection)
-        source_ids = await store.upsert_sources([source.config for source in SOURCES])
-        observations, reports = await collect(start, end, source_ids)
-        observed_at = datetime.now(UTC)
-        stored = await store.stored(observations)
-        groups, unique_events = prepare_groups(observations, stored, start, end)
-
-        async def write_groups(assigned: list[list[Observation]]) -> None:
-            async with settings.connect() as writer:
-                writer_store = EventStore(writer)
-                for group in assigned:
-                    await writer_store.upsert_group(group, stored, observed_at)
-
-        async with asyncio.TaskGroup() as tasks:
-            for index in range(min(MAX_WRITERS, len(groups))):
-                tasks.create_task(write_groups(groups[index::MAX_WRITERS]))
-    return ImportReport(sources=reports, unique_events=unique_events)

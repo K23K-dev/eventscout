@@ -9,6 +9,21 @@ from app.calendars import carbonhouse, gatech, ical, nature, puppetry, tribe, tr
 from app.calendars.records import SourceCollection
 from app.models import SourceInput
 
+# Exclude ArtsATL events outside the Atlanta area
+ARTSATL_EXCLUDED_CITIES = {
+    "athens",
+    "chattanooga",
+    "columbus",
+    "gainesville",
+    "highlands",
+    "lagrange",
+    "macon",
+    "rabun gap",
+    "rome",
+    "savannah",
+    "summerville",
+}
+
 Collector = Callable[..., Awaitable[SourceCollection]]
 
 
@@ -37,33 +52,19 @@ def library_source(slug: str, publisher: str, library: str) -> CalendarSource:
     return source(slug, publisher, url, partial(ical.collect_communico, library=library))
 
 
-# Configure a Carbonhouse calendar with a fallback venue
-def carbonhouse_source(slug: str, publisher: str, url: str, venue: str) -> CalendarSource:
-    collect = partial(carbonhouse.collect, calendar_url=url, default_venue=venue)
-    return source(slug, publisher, url, collect)
-
-
 # Configure a Tribe calendar using its WordPress REST API
 def tribe_source(slug: str, publisher: str, url: str, collect: Collector = tribe.collect) -> CalendarSource:
     endpoint = urljoin(url, "/wp-json/tribe/events/v1/events")
     return source(slug, publisher, url, partial(collect, api_url=endpoint))
 
 
-# Exclude ArtsATL events outside the Atlanta area
-ARTSATL_EXCLUDED_CITIES = {
-    "athens",
-    "chattanooga",
-    "columbus",
-    "gainesville",
-    "highlands",
-    "lagrange",
-    "macon",
-    "rabun gap",
-    "rome",
-    "savannah",
-    "summerville",
-}
+# Configure a Carbonhouse calendar with a fallback venue
+def carbonhouse_source(slug: str, publisher: str, url: str, venue: str) -> CalendarSource:
+    collect = partial(carbonhouse.collect, calendar_url=url, default_venue=venue)
+    return source(slug, publisher, url, collect)
 
+
+# Earlier sources take priority when multiple calendars list the same event
 SOURCES = (
     source(
         "gt-calendar",

@@ -41,17 +41,25 @@ class Event(BaseModel):
     customFields: list[CustomField] = Field(default_factory=list)
 
 
-def parse_url(value: str) -> HttpUrl:
-    if "<" in value:
-        anchor = BeautifulSoup(value, "html.parser").find("a")
-        value = str(anchor.get("href")) if isinstance(anchor, Tag) else ""
-    return HttpUrl(unescape(value.strip()))
+async def collect(client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime) -> SourceCollection:
+    start = window_start.astimezone(ATLANTA).date()
+    params = {
+        "startdate": f"{start:%Y%m%d}",
+        "days": str((window_end.astimezone(ATLANTA).date() - start).days + 1),
+        "previousweeks": "0",
+        "events": "1000",
+    }
 
+    data = await fetch_bytes(client, FEED_URL, params=params)
+    records = JSON_EVENTS.validate_json(data)
+    result = SourceCollection(records_seen=len(records))
 
-def price(cost: str, payment_required: bool, description: str) -> tuple[PriceStatus, str | None]:
-    if payment_required:
-        return "paid", cost or "Payment required by the registration provider"
-    return cost_price(cost, description)
+    for raw in records:
+        event_id = str(raw["eventID"]) if "eventID" in raw else None
+        with result.issue_if_fails(event_id):
+            result.events.append(parse_item(raw))
+
+    return result
 
 
 def parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
@@ -64,6 +72,7 @@ def parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
 
     starts_at = ends_at = None
     start_date = end_date = None
+
     if event.allDay:
         local_start = begins.astimezone(ATLANTA)
         local_end = finishes.astimezone(ATLANTA)
@@ -78,7 +87,13 @@ def parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
         ends_at = finishes if finishes != begins else None
 
     registration = event.signUpUrl or fields.get("registration / r.s.v.p. link", "")
-    price_status, price_details = price(text(fields.get("cost", "")), event.requiresPayment, description)
+
+    cost = text(fields.get("cost", ""))
+    if event.requiresPayment:
+        price_status: PriceStatus = "paid"
+        price_details: str | None = cost or "Payment required by the registration provider"
+    else:
+        price_status, price_details = cost_price(cost, description)
 
     def labels(*keys: str) -> list[str]:
         values = (text(fields[key]) for key in keys if key in fields)
@@ -102,6 +117,7 @@ def parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
         registration_url=parse_url(registration) if registration else None,
         status="cancelled" if event.canceled else "scheduled",
     )
+
     return ParsedEvent(
         str(event.eventID),
         content,
@@ -109,19 +125,8 @@ def parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
     )
 
 
-async def collect(client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime) -> SourceCollection:
-    start = window_start.astimezone(ATLANTA).date()
-    params = {
-        "startdate": f"{start:%Y%m%d}",
-        "days": str((window_end.astimezone(ATLANTA).date() - start).days + 1),
-        "previousweeks": "0",
-        "events": "1000",
-    }
-    data = await fetch_bytes(client, FEED_URL, params=params)
-    records = JSON_EVENTS.validate_json(data)
-    result = SourceCollection(records_seen=len(records))
-    for raw in records:
-        event_id = str(raw["eventID"]) if "eventID" in raw else None
-        with result.issue_if_fails(event_id):
-            result.events.append(parse_item(raw))
-    return result
+def parse_url(value: str) -> HttpUrl:
+    if "<" in value:
+        anchor = BeautifulSoup(value, "html.parser").find("a")
+        value = str(anchor.get("href")) if isinstance(anchor, Tag) else ""
+    return HttpUrl(unescape(value.strip()))

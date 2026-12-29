@@ -30,30 +30,13 @@ async def stage_connection(
         lock = await cursor.fetchone()
         if not lock or not lock["acquired"]:
             raise RuntimeError(f"Another {stage} run is active")
+
         yield connection
 
 
 class EventStore:
     def __init__(self, connection: AsyncConnection[dict[str, Any]]) -> None:
         self.connection = connection
-
-    async def stored(self, observations: list[Observation]) -> StoredEvents:
-        if not observations:
-            return {}
-        cursor = await self.connection.execute(
-            """SELECT r.source_id, r.external_id, r.event_id, e.content_hash
-               FROM unnest(%s::uuid[], %s::text[]) AS batch(source_id, external_id)
-               JOIN eventscout.source_records r USING (source_id, external_id)
-               JOIN eventscout.event_occurrences e ON e.id = r.event_id""",
-            (
-                [item.source_id for item in observations],
-                [item.event.external_id for item in observations],
-            ),
-        )
-        return {
-            (row["source_id"], row["external_id"]): StoredEvent(row["event_id"], row["content_hash"])
-            for row in await cursor.fetchall()
-        }
 
     async def upsert_sources(self, sources: list[SourceInput]) -> dict[str, UUID]:
         cursor = await self.connection.execute(
@@ -69,7 +52,28 @@ class EventStore:
                 [source.url for source in sources],
             ),
         )
+
         return {row["slug"]: row["id"] for row in await cursor.fetchall()}
+
+    async def stored(self, observations: list[Observation]) -> StoredEvents:
+        if not observations:
+            return {}
+
+        cursor = await self.connection.execute(
+            """SELECT r.source_id, r.external_id, r.event_id, e.content_hash
+               FROM unnest(%s::uuid[], %s::text[]) AS batch(source_id, external_id)
+               JOIN eventscout.source_records r USING (source_id, external_id)
+               JOIN eventscout.event_occurrences e ON e.id = r.event_id""",
+            (
+                [item.source_id for item in observations],
+                [item.event.external_id for item in observations],
+            ),
+        )
+
+        return {
+            (row["source_id"], row["external_id"]): StoredEvent(row["event_id"], row["content_hash"])
+            for row in await cursor.fetchall()
+        }
 
     async def upsert_group(self, group: list[Observation], stored: StoredEvents, observed_at: datetime) -> None:
         content = group[0].event.content
@@ -92,6 +96,7 @@ class EventStore:
         values = content.model_dump()
         values.update(content.model_dump(mode="json", include={"source_url", "registration_url"}))
         values.update(id=event_id, content_hash=content_hash)
+
         await self.connection.execute(UPDATE if primary else INSERT, values)
         return event_id
 
@@ -100,6 +105,7 @@ class EventStore:
             "UPDATE eventscout.source_records SET event_id = %s WHERE event_id = ANY(%s)",
             (event_id, merged),
         )
+
         await self.connection.execute(
             """
             UPDATE eventscout.event_occurrences SET merged_into = %s
@@ -110,6 +116,7 @@ class EventStore:
 
     async def save_listings(self, event_id: UUID, group: list[Observation], observed_at: datetime) -> None:
         rows = [(event_id, item.source_id, item.event.external_id, observed_at, item.event.image_url) for item in group]
+
         async with self.connection.cursor() as records:
             await records.executemany(
                 """

@@ -31,49 +31,89 @@ ARTSATL_EXCLUDED_SERIES = {
 }
 
 
-def resolve_url(value: object, base: str) -> HttpUrl | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    url = urljoin(base, unescape(value))
-    return HttpUrl(url) if urlsplit(url).scheme in {"http", "https"} else None
+async def collect(
+    client: httpx.AsyncClient,
+    *,
+    api_url: str,
+    window_start: datetime,
+    window_end: datetime,
+    crawl_delay: float = 1,
+    excluded_cities: set[str] | None = None,
+) -> SourceCollection:
+    if excluded_cities is None:
+        excluded_cities = set()
 
+    result = SourceCollection()
+    params = {
+        "per_page": "50",
+        "status": "publish",
+        "starts_before": window_end.astimezone(ATLANTA).strftime("%Y-%m-%d %H:%M:%S"),
+        "ends_after": window_start.astimezone(ATLANTA).strftime("%Y-%m-%d %H:%M:%S"),
+        "strict_dates": "true",
+    }
 
-def utc(value: object) -> datetime:
-    if not isinstance(value, str) or not re.search(r"[ Tt]\d{2}", value):
-        raise ValueError("Expected a UTC timestamp with an explicit time")
-    parsed = datetime.fromisoformat(value)
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    for page in range(1, 101):
+        if page > 1 and crawl_delay > 0:
+            await asyncio.sleep(crawl_delay)
 
+        try:
+            payload = await fetch_bytes(client, api_url, params={**params, "page": str(page)})
+            response = json.loads(payload)
+            if not isinstance(response, dict) or not isinstance(response.get("events"), list):
+                raise ValueError("Expected a calendar page with an events list")
 
-def venue_address(venue: object) -> str:
-    if not isinstance(venue, dict):
-        return ""
+            events = response["events"]
+            pages = int(response["total_pages"])
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
+            result.issues.append(f"Calendar page {page} failed: {issue_message(exc)}")
+            break
 
-    parts: list[str] = []
-    for field in ("venue", "address", "city", "state", "zip"):
-        part = text(venue.get(field))
-        if part and part not in parts:
-            parts.append(part)
+        result.records_seen += len(events)
+        for item in events:
+            if not isinstance(item, dict):
+                result.issues.append("Expected an event object")
+                continue
 
-    return ", ".join(parts)
+            venue = item.get("venue")
+            city = text(venue.get("city")).casefold() if isinstance(venue, dict) else ""
+            description = text(item.get("description"))
+            title = str(item.get("title", ""))
+
+            if SELF_GUIDED.search(title) and OPEN_ENDED.search(description):
+                continue
+            if str(item.get("slug", "")) in ARTSATL_EXCLUDED_SERIES or city in excluded_cities:
+                continue
+
+            with result.issue_if_fails(str(item.get("id", ""))):
+                result.events.append(parse_event(item, api_url, description))
+
+        if page >= pages:
+            break
+    else:
+        result.issues.append("Calendar exceeded the 100-page limit")
+
+    return result
 
 
 def parse_event(event: dict[str, Any], base_url: str, description: str) -> ParsedEvent:
     identity = event.get("id")
     if not isinstance(identity, int):
         raise ValueError("Missing stable event ID")
+
     source_url = resolve_url(event.get("url"), base_url)
     title = text(event.get("title"))
 
     all_day = event.get("all_day") is True
     starts_at = ends_at = None
     start_date = end_date = None
+
     if all_day:
         start_date = datetime.fromisoformat(str(event.get("start_date"))).date()
         end_date = datetime.fromisoformat(str(event.get("end_date"))).date() + timedelta(days=1)
     else:
         starts_at = utc(event.get("utc_start_date"))
         ends_at = utc(event.get("utc_end_date"))
+
         weekly_series = str(event.get("slug")) in ARTSATL_WEEKLY_SERIES
         if ends_at == starts_at or (weekly_series and ends_at - starts_at > timedelta(days=7)):
             ends_at = None
@@ -110,66 +150,32 @@ def parse_event(event: dict[str, Any], base_url: str, description: str) -> Parse
     image = event.get("image")
     sizes = image.get("sizes", {}) if isinstance(image, dict) else {}
     picture = image_url(sizes.get("medium_large") or image)
+
     return ParsedEvent(str(identity), content, image_url=picture)
 
 
-async def collect(
-    client: httpx.AsyncClient,
-    *,
-    api_url: str,
-    window_start: datetime,
-    window_end: datetime,
-    crawl_delay: float = 1,
-    excluded_cities: set[str] | None = None,
-) -> SourceCollection:
-    if excluded_cities is None:
-        excluded_cities = set()
+def resolve_url(value: object, base: str) -> HttpUrl | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    url = urljoin(base, unescape(value))
+    return HttpUrl(url) if urlsplit(url).scheme in {"http", "https"} else None
 
-    result = SourceCollection()
-    params = {
-        "per_page": "50",
-        "status": "publish",
-        "starts_before": window_end.astimezone(ATLANTA).strftime("%Y-%m-%d %H:%M:%S"),
-        "ends_after": window_start.astimezone(ATLANTA).strftime("%Y-%m-%d %H:%M:%S"),
-        "strict_dates": "true",
-    }
 
-    for page in range(1, 101):
-        if page > 1 and crawl_delay > 0:
-            await asyncio.sleep(crawl_delay)
+def utc(value: object) -> datetime:
+    if not isinstance(value, str) or not re.search(r"[ Tt]\d{2}", value):
+        raise ValueError("Expected a UTC timestamp with an explicit time")
+    parsed = datetime.fromisoformat(value)
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
-        try:
-            payload = await fetch_bytes(client, api_url, params={**params, "page": str(page)})
-            response = json.loads(payload)
-            if not isinstance(response, dict) or not isinstance(response.get("events"), list):
-                raise ValueError("Expected a calendar page with an events list")
-            events = response["events"]
-            pages = int(response["total_pages"])
-        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError) as exc:
-            result.issues.append(f"Calendar page {page} failed: {issue_message(exc)}")
-            break
 
-        result.records_seen += len(events)
-        for item in events:
-            if not isinstance(item, dict):
-                result.issues.append("Expected an event object")
-                continue
+def venue_address(venue: object) -> str:
+    if not isinstance(venue, dict):
+        return ""
 
-            venue = item.get("venue")
-            city = text(venue.get("city")).casefold() if isinstance(venue, dict) else ""
-            description = text(item.get("description"))
-            title = str(item.get("title", ""))
+    parts: list[str] = []
+    for field in ("venue", "address", "city", "state", "zip"):
+        part = text(venue.get(field))
+        if part and part not in parts:
+            parts.append(part)
 
-            if SELF_GUIDED.search(title) and OPEN_ENDED.search(description):
-                continue
-            if str(item.get("slug", "")) in ARTSATL_EXCLUDED_SERIES or city in excluded_cities:
-                continue
-
-            with result.issue_if_fails(str(item.get("id", ""))):
-                result.events.append(parse_event(item, api_url, description))
-
-        if page >= pages:
-            break
-    else:
-        result.issues.append("Calendar exceeded the 100-page limit")
-    return result
+    return ", ".join(parts)

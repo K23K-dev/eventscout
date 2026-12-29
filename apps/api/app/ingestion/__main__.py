@@ -11,15 +11,6 @@ from app.ingestion.indexing import run_indexing
 from app.settings import Settings
 
 
-def stage[T](name: str, work: Coroutine[Any, Any, T]) -> T | None:
-    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
-    try:
-        return asyncio.run(work, loop_factory=loop_factory)
-    except Exception as exc:
-        print(f"{name} failed ({type(exc).__name__}). Rerun to resume safely.", file=sys.stderr)
-        return None
-
-
 def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
     logging.getLogger("app").setLevel(logging.INFO)
@@ -29,9 +20,19 @@ def main() -> int:
     indexed = stage("Indexing", run_indexing(settings))
     stages = {"import": imported, "index": indexed}
     print(json.dumps(stages, default=asdict, indent=2))
+
     if imported is None or indexed is None:
         return 1
     return 1 if imported.failed or indexed.errors else 0
+
+
+def stage[T](name: str, work: Coroutine[Any, Any, T]) -> T | None:
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    try:
+        return asyncio.run(work, loop_factory=loop_factory)
+    except Exception as exc:
+        print(f"{name} failed ({type(exc).__name__}). Rerun to resume safely.", file=sys.stderr)
+        return None
 
 
 if __name__ == "__main__":

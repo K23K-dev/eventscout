@@ -18,18 +18,6 @@ const auth =
 let session: Session | null | undefined = auth ? undefined : null
 const listeners = new Set<() => void>()
 
-function publish(next: Session | null) {
-  session = next
-  for (const listener of listeners) listener()
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
-
 let exchanging = false
 const params = new URLSearchParams(window.location.search)
 const code = params.get('code')
@@ -74,4 +62,16 @@ export async function signIn() {
 
 export async function signOut() {
   await auth?.signOut({ scope: 'local' })
+}
+
+function publish(next: Session | null) {
+  session = next
+  for (const listener of listeners) listener()
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
 }

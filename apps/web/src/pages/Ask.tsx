@@ -44,28 +44,6 @@ interface Chat {
   exchanges: Exchange[]
 }
 
-function readChat(stored: string | null): Chat {
-  try {
-    return JSON.parse(stored ?? '') as Chat
-  } catch {
-    return { exchanges: [] }
-  }
-}
-
-function saveChat(key: string, change: (chat: Chat) => Chat) {
-  sessionStorage.setItem(key, JSON.stringify(change(readChat(sessionStorage.getItem(key)))))
-  window.dispatchEvent(new CustomEvent('chat'))
-}
-
-function subscribe(listener: () => void) {
-  window.addEventListener('chat', listener)
-  return () => window.removeEventListener('chat', listener)
-}
-
-function answering(exchange?: Exchange) {
-  return !!exchange && !exchange.answer && !exchange.error && exchange.page === page
-}
-
 export function Ask() {
   const session = useSession()
   const key = `eventscout-chat-${session?.user.id}`
@@ -73,6 +51,7 @@ export function Ask() {
   const chat = useMemo(() => readChat(stored), [stored])
   const [draft, setDraft] = useState('')
   const endRef = useRef<HTMLDivElement>(null)
+
   const last = chat.exchanges.at(-1)
   const streaming = answering(last)
   const empty = !chat.exchanges.length
@@ -85,6 +64,7 @@ export function Ask() {
   async function send(message: string) {
     const text = message.trim()
     if (!text || streaming || !session) return
+
     setDraft('')
     let exchange: Exchange = {
       id: crypto.randomUUID(),
@@ -97,6 +77,7 @@ export function Ask() {
       ...current,
       exchanges: [...current.exchanges.filter(item => item.answer), exchange],
     }))
+
     const show = (changes: Partial<Exchange>, search?: unknown) => {
       exchange = { ...exchange, ...changes }
       saveChat(key, current => ({
@@ -104,6 +85,7 @@ export function Ask() {
         exchanges: current.exchanges.map(item => (item.id === exchange.id ? exchange : item)),
       }))
     }
+
     try {
       await askEvents({ message: text, search: chat.search }, event => {
         if (event.type === 'status' && event.stage !== exchange.stage) show({ stage: event.stage })
@@ -111,6 +93,7 @@ export function Ask() {
         if (event.type === 'answer') show({ results: [], answer: event }, event.search)
         if (event.type === 'error') show({ error: event.message })
       })
+
       if (!exchange.answer && !exchange.error) {
         show({ error: 'The connection dropped before the answer finished.' })
       }
@@ -272,6 +255,28 @@ export function Ask() {
       <div ref={endRef} />
     </main>
   )
+}
+
+function subscribe(listener: () => void) {
+  window.addEventListener('chat', listener)
+  return () => window.removeEventListener('chat', listener)
+}
+
+function saveChat(key: string, change: (chat: Chat) => Chat) {
+  sessionStorage.setItem(key, JSON.stringify(change(readChat(sessionStorage.getItem(key)))))
+  window.dispatchEvent(new CustomEvent('chat'))
+}
+
+function readChat(stored: string | null): Chat {
+  try {
+    return JSON.parse(stored ?? '') as Chat
+  } catch {
+    return { exchanges: [] }
+  }
+}
+
+function answering(exchange?: Exchange) {
+  return !!exchange && !exchange.answer && !exchange.error && exchange.page === page
 }
 
 function Message({ text }: { text: string }) {

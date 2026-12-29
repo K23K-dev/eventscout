@@ -27,21 +27,27 @@ class Observation(NamedTuple):
         return self.source_id, self.event.external_id
 
 
-def normalize_label(value: str) -> str:
-    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold()))
+def group_events(observations: list[Observation], stored: StoredEvents) -> list[list[Observation]]:
+    parents = list(range(len(observations)))
 
+    def root(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
 
-def normalize_url(value: str) -> str:
-    parts = urlsplit(value)
-    params = []
-    for name, param in parse_qsl(parts.query, keep_blank_values=True):
-        key = name.casefold()
-        if key.startswith("utm_") or key in {"fbclid", "gclid"}:
-            continue
-        params.append((name, param))
+    seen: dict[tuple[str, ...], int] = {}
+    for index, item in enumerate(observations):
+        for key in match_keys(item, stored):
+            prior = seen.setdefault(key, index)
+            if prior != index:
+                parents[root(index)] = root(prior)
 
-    query = urlencode(sorted(params))
-    return urlunsplit(("https", parts.netloc.casefold(), parts.path.rstrip("/"), query, ""))
+    groups: dict[int, list[Observation]] = defaultdict(list)
+    for index, item in enumerate(observations):
+        groups[root(index)].append(item)
+
+    return [sorted(group, key=lambda item: (item.priority, item.key)) for group in groups.values()]
 
 
 def match_keys(item: Observation, stored: StoredEvents) -> Iterator[tuple[str, ...]]:
@@ -75,23 +81,19 @@ def match_keys(item: Observation, stored: StoredEvents) -> Iterator[tuple[str, .
             yield "title-venue", title, when, venue
 
 
-def group_events(observations: list[Observation], stored: StoredEvents) -> list[list[Observation]]:
-    parents = list(range(len(observations)))
+def normalize_label(value: str) -> str:
+    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold()))
 
-    def root(index: int) -> int:
-        while parents[index] != index:
-            parents[index] = parents[parents[index]]
-            index = parents[index]
-        return index
 
-    seen: dict[tuple[str, ...], int] = {}
-    for index, item in enumerate(observations):
-        for key in match_keys(item, stored):
-            prior = seen.setdefault(key, index)
-            if prior != index:
-                parents[root(index)] = root(prior)
+def normalize_url(value: str) -> str:
+    parts = urlsplit(value)
+    params = []
 
-    groups: dict[int, list[Observation]] = defaultdict(list)
-    for index, item in enumerate(observations):
-        groups[root(index)].append(item)
-    return [sorted(group, key=lambda item: (item.priority, item.key)) for group in groups.values()]
+    for name, param in parse_qsl(parts.query, keep_blank_values=True):
+        key = name.casefold()
+        if key.startswith("utm_") or key in {"fbclid", "gclid"}:
+            continue
+        params.append((name, param))
+
+    query = urlencode(sorted(params))
+    return urlunsplit(("https", parts.netloc.casefold(), parts.path.rstrip("/"), query, ""))

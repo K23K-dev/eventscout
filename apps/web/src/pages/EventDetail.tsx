@@ -25,6 +25,7 @@ export function EventDetail() {
   const from = location.state?.backTo
   const backTo =
     typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') ? from : '/'
+
   const query = useQuery({
     queryKey: ['event', eventId],
     queryFn: ({ signal }) => fetchEvent(eventId, signal),
@@ -89,6 +90,7 @@ export function EventDetail() {
 function EventInformation({ event }: { event: Event }) {
   const [now] = useState(Date.now)
   const day = today()
+
   const ended = event.all_day
     ? event.end_date
       ? event.end_date <= day
@@ -99,6 +101,7 @@ function EventInformation({ event }: { event: Event }) {
     !event.ends_at &&
     Boolean(event.starts_at && Date.parse(event.starts_at) <= now)
   const cancelled = event.status === 'cancelled'
+
   const google = !ended && !cancelled ? googleCalendarUrl(event) : null
   const action = ended
     ? 'View original event'

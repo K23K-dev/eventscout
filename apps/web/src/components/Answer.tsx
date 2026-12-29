@@ -43,6 +43,7 @@ function renderReply(text: string, id: string) {
         </a>
       )
     }
+
     const bold = /^\*\*([^*]+)\*\*$/.exec(part)
     return bold ? (
       <strong key={index} className="font-medium">

@@ -79,6 +79,7 @@ class EventRepository:
         )
         count = await cursor.fetchone()
         total = count["total"] if count else 0
+
         items = await self.ranked_page(filters)
         return EventPage(
             items=items,
@@ -110,19 +111,13 @@ class EventRepository:
     async def get_many(self, event_ids: list[UUID], filters: EventFilters) -> list[EventResponse]:
         if not event_ids:
             return []
+
         where, values = build_where(filters.model_copy(update={"q": None}))
         return await self.cards(f"id = ANY(%(ids)s) AND {where}", values | {"ids": event_ids})
 
     async def cards(self, where: LiteralString, values: dict[str, Any]) -> list[EventResponse]:
         cursor = await self.connection.execute(SELECT + sql.SQL(where), values)
         return [EventResponse.model_validate(row) for row in await cursor.fetchall()]
-
-
-def ranking(filters: EventFilters) -> LiteralString:
-    order_by: LiteralString = "starts < %(window_start)s, starts, id"
-    if filters.q:
-        order_by = f"ts_rank_cd(search_document, {TEXT_QUERY}, 32) DESC, {order_by}"
-    return f"ORDER BY {order_by} LIMIT %(page_size)s"
 
 
 def build_where(filters: EventFilters) -> tuple[LiteralString, dict[str, Any]]:
@@ -137,8 +132,17 @@ def build_where(filters: EventFilters) -> tuple[LiteralString, dict[str, Any]]:
 
     if filters.q:
         conditions.append(f"search_document @@ {TEXT_QUERY}")
+
     conditions.extend(f"{name} = %({name})s" for name in EXACT_FILTERS if name in values)
+
     if filters.topic:
         conditions.append("%(topic)s = ANY(topics)")
 
     return " AND ".join(conditions), values
+
+
+def ranking(filters: EventFilters) -> LiteralString:
+    order_by: LiteralString = "starts < %(window_start)s, starts, id"
+    if filters.q:
+        order_by = f"ts_rank_cd(search_document, {TEXT_QUERY}, 32) DESC, {order_by}"
+    return f"ORDER BY {order_by} LIMIT %(page_size)s"

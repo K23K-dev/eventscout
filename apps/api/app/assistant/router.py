@@ -36,34 +36,6 @@ class TurnRequest(BaseModel):
         return value
 
 
-def sign_in_dependency(supabase_url: str | None) -> Callable[[BearerToken], Awaitable[None]]:
-    issuer = f"{(supabase_url or '').rstrip('/')}/auth/v1"
-    keys = None
-    if supabase_url:
-        keys = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", lifespan=600, timeout=5, cooldown_duration=60)
-
-    async def signed_in(credentials: BearerToken) -> None:
-        if credentials is None:
-            raise HTTPException(status_code=401, detail="Sign in to use AI search.")
-        if keys is None:
-            raise HTTPException(status_code=503, detail="Sign-in isn't configured.")
-        try:
-            key = await asyncio.to_thread(keys.get_signing_key_from_jwt, credentials.credentials)
-            jwt.decode(
-                credentials.credentials,
-                key,
-                algorithms=["ES256"],
-                audience="authenticated",
-                issuer=issuer,
-                leeway=30,
-                options={"require": ["exp", "iat", "sub"]},
-            )
-        except (jwt.PyJWTError, ValueError):
-            raise HTTPException(status_code=401, detail="Sign in again to use AI search.") from None
-
-    return signed_in
-
-
 def create_assistant_router(settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api")
     signed_in = sign_in_dependency(settings.supabase_url)
@@ -112,3 +84,32 @@ def create_assistant_router(settings: Settings) -> APIRouter:
         yield ServerSentEvent(event="answer", data=answer)
 
     return router
+
+
+def sign_in_dependency(supabase_url: str | None) -> Callable[[BearerToken], Awaitable[None]]:
+    issuer = f"{(supabase_url or '').rstrip('/')}/auth/v1"
+    keys = None
+    if supabase_url:
+        keys = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", lifespan=600, timeout=5, cooldown_duration=60)
+
+    async def signed_in(credentials: BearerToken) -> None:
+        if credentials is None:
+            raise HTTPException(status_code=401, detail="Sign in to use AI search.")
+        if keys is None:
+            raise HTTPException(status_code=503, detail="Sign-in isn't configured.")
+
+        try:
+            key = await asyncio.to_thread(keys.get_signing_key_from_jwt, credentials.credentials)
+            jwt.decode(
+                credentials.credentials,
+                key,
+                algorithms=["ES256"],
+                audience="authenticated",
+                issuer=issuer,
+                leeway=30,
+                options={"require": ["exp", "iat", "sub"]},
+            )
+        except (jwt.PyJWTError, ValueError):
+            raise HTTPException(status_code=401, detail="Sign in again to use AI search.") from None
+
+    return signed_in

@@ -52,10 +52,12 @@ class SearchState(BaseModel):
     @model_validator(mode="after")
     def cap_window(self) -> Self:
         last_allowed = self.date_from + timedelta(days=MAX_SEARCH_DAYS - 1)
+
         if self.date_to < self.date_from:
             self.date_to = self.date_from
         elif self.date_to > last_allowed:
             self.date_to = last_allowed
+
         return self
 
     def filters(self) -> EventFilters:
@@ -65,10 +67,12 @@ class SearchState(BaseModel):
 
     def keyword_query(self) -> str:
         terms = []
+
         for keyword in self.keywords:
             term = " ".join(keyword.replace('"', " ").split())
             if term:
                 terms.append(f'"{term}"' if " " in term else term)
+
         return " or ".join(terms)[:MAX_QUERY_LENGTH]
 
 
@@ -82,6 +86,10 @@ class ChatContext:
     model: str
     message: str
     today: date
+
+    async def parse_intent(self, previous: SearchState | None) -> SearchIntent:
+        context = {"current_search": previous.model_dump(mode="json") if previous else None}
+        return await self.structured(INSTRUCTIONS, context, SearchIntent, 20)
 
     async def structured[T: BaseModel](
         self,
@@ -103,10 +111,8 @@ class ChatContext:
             store=False,
             timeout=timeout,
         )
+
         if response.output_parsed is None:
             raise ValueError("The model returned no answer")
-        return response.output_parsed
 
-    async def parse_intent(self, previous: SearchState | None) -> SearchIntent:
-        context = {"current_search": previous.model_dump(mode="json") if previous else None}
-        return await self.structured(INSTRUCTIONS, context, SearchIntent, 20)
+        return response.output_parsed

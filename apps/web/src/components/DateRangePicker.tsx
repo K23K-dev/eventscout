@@ -1,3 +1,4 @@
+import { parseISO } from 'date-fns'
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { useState } from 'react'
@@ -38,10 +39,6 @@ const calendarComponents: Partial<CustomComponents> = {
   ),
 }
 
-const toDate = (day: string) => new Date(`${day}T00:00:00`)
-const toDay = (date: Date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-
 export function DateRangePicker({
   start,
   end,
@@ -65,7 +62,7 @@ export function DateRangePicker({
       open={open}
       onOpenChange={next => {
         setOpen(next)
-        if (next) setRange({ from: toDate(start), to: toDate(end) })
+        if (next) setRange({ from: parseISO(start), to: parseISO(end) })
       }}
     >
       <Popover.Trigger data-slot="popover-trigger" asChild>
@@ -132,3 +129,6 @@ export function DateRangePicker({
     </Popover.Root>
   )
 }
+
+const toDay = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`

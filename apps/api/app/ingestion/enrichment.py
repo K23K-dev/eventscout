@@ -26,9 +26,36 @@ class Enrichment(BaseModel):
     topics: list[Topic] = Field(description="The 1-3 topics that best describe the event")
 
 
-def listing_json(title: str, tags: list[str], description: str) -> str:
-    listing = {"title": title, "tags": tags, "description": description[:1500]}
-    return json.dumps(listing, ensure_ascii=False)
+async def summarize(
+    connection: AsyncConnection[dict[str, Any]],
+    openai: AsyncOpenAI,
+    model: str,
+    listings: dict[str, str],
+) -> dict[str, Enrichment]:
+    semaphore = asyncio.Semaphore(8)
+    requests = (summarize_one(openai, model, listing, semaphore) for listing in listings.values())
+    results = await asyncio.gather(*requests, return_exceptions=True)
+
+    summaries = {
+        content_hash: result
+        for content_hash, result in zip(listings, results, strict=True)
+        if isinstance(result, Enrichment)
+    }
+
+    if summaries:
+        async with connection.transaction(), connection.cursor() as insert:
+            await insert.executemany(
+                """INSERT INTO eventscout.event_enrichments
+                   (content_hash, prompt_version, summary, topics, model)
+                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                [(key, PROMPT_VERSION, result.summary, result.topics, model) for key, result in summaries.items()],
+            )
+
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+
+    return summaries
 
 
 async def summarize_one(
@@ -58,35 +85,10 @@ async def summarize_one(
     topics = list(dict.fromkeys(result.topics))
     if not 0 < len(summary) <= 300 or not 0 < len(topics) <= 3:
         return None
+
     return Enrichment(summary=summary, topics=topics)
 
 
-async def summarize(
-    connection: AsyncConnection[dict[str, Any]],
-    openai: AsyncOpenAI,
-    model: str,
-    listings: dict[str, str],
-) -> dict[str, Enrichment]:
-    semaphore = asyncio.Semaphore(8)
-    requests = (summarize_one(openai, model, listing, semaphore) for listing in listings.values())
-    results = await asyncio.gather(*requests, return_exceptions=True)
-
-    summaries = {
-        content_hash: result
-        for content_hash, result in zip(listings, results, strict=True)
-        if isinstance(result, Enrichment)
-    }
-
-    if summaries:
-        async with connection.transaction(), connection.cursor() as insert:
-            await insert.executemany(
-                """INSERT INTO eventscout.event_enrichments
-                   (content_hash, prompt_version, summary, topics, model)
-                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                [(key, PROMPT_VERSION, result.summary, result.topics, model) for key, result in summaries.items()],
-            )
-
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
-    return summaries
+def listing_json(title: str, tags: list[str], description: str) -> str:
+    listing = {"title": title, "tags": tags, "description": description[:1500]}
+    return json.dumps(listing, ensure_ascii=False)

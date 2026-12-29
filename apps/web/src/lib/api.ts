@@ -35,49 +35,6 @@ export interface EventPage {
   has_more: boolean
 }
 
-export class ApiError extends Error {
-  readonly status: number
-
-  constructor(status: number, message: string) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-  }
-}
-
-const catalogErrors: Record<number, string> = {
-  404: 'This event could not be found.',
-  422: 'Check your search filters and choose a date range of 1–90 days.',
-}
-
-async function request<T>(path: string, signal: AbortSignal): Promise<T> {
-  try {
-    const timeout = AbortSignal.timeout(12_000)
-    const response = await fetch(`${apiBaseUrl}${path}`, {
-      signal: AbortSignal.any([signal, timeout]),
-    })
-    if (!response.ok) {
-      throw new ApiError(
-        response.status,
-        catalogErrors[response.status] ??
-          'EventScout is temporarily unavailable. Please try again.',
-      )
-    }
-    return (await response.json()) as T
-  } catch (error) {
-    if (signal.aborted || error instanceof ApiError) throw error
-    throw new ApiError(0, 'Cannot reach EventScout. Please try again.')
-  }
-}
-
-export function fetchEvents(params: URLSearchParams, signal: AbortSignal): Promise<EventPage> {
-  return request<EventPage>(`/api/events?${params}`, signal)
-}
-
-export function fetchEvent(id: string, signal: AbortSignal): Promise<Event> {
-  return request<Event>(`/api/events/${encodeURIComponent(id)}`, signal)
-}
-
 export interface Answer {
   reply: string | null
   cards: Event[]
@@ -93,9 +50,32 @@ export type TurnEvent =
   | ({ type: 'answer'; search: unknown } & Answer)
   | { type: 'error'; message: string }
 
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+const catalogErrors: Record<number, string> = {
+  404: 'This event could not be found.',
+  422: 'Check your search filters and choose a date range of 1–90 days.',
+}
+
 const chatErrors: Record<number, string> = {
   401: 'Sign in to use AI search.',
   422: 'Messages can be up to 500 characters.',
+}
+
+export function fetchEvents(params: URLSearchParams, signal: AbortSignal): Promise<EventPage> {
+  return request<EventPage>(`/api/events?${params}`, signal)
+}
+
+export function fetchEvent(id: string, signal: AbortSignal): Promise<Event> {
+  return request<Event>(`/api/events/${encodeURIComponent(id)}`, signal)
 }
 
 export async function askEvents(
@@ -104,6 +84,7 @@ export async function askEvents(
 ): Promise<void> {
   const token = await accessToken()
   let response: Response
+
   try {
     response = await fetch(`${apiBaseUrl}/api/turns`, {
       method: 'POST',
@@ -117,33 +98,60 @@ export async function askEvents(
   } catch {
     throw new ApiError(0, 'Cannot reach EventScout. Check your connection and try again.')
   }
+
   if (!response.ok || !response.body) {
     throw new ApiError(
       response.status,
       chatErrors[response.status] ?? 'AI search is temporarily unavailable. Please try again.',
     )
   }
+
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
   try {
     for (;;) {
       const { value, done } = await reader.read()
       if (done) return
+
       buffer = (buffer + value).replace(/\r\n/g, '\n')
       let end: number
       while ((end = buffer.indexOf('\n\n')) !== -1) {
         const block = buffer.slice(0, end)
         buffer = buffer.slice(end + 2)
+
         let type = ''
         let data = ''
         for (const line of block.split('\n')) {
           if (line.startsWith('event:')) type = line.slice(6).trim()
           else if (line.startsWith('data:')) data += line.slice(5).trimStart()
         }
+
         if (type && data) onEvent({ type, ...JSON.parse(data) } as TurnEvent)
       }
     }
   } catch {
     throw new ApiError(0, 'The connection dropped before the answer finished.')
+  }
+}
+
+async function request<T>(path: string, signal: AbortSignal): Promise<T> {
+  try {
+    const timeout = AbortSignal.timeout(12_000)
+    const response = await fetch(`${apiBaseUrl}${path}`, {
+      signal: AbortSignal.any([signal, timeout]),
+    })
+
+    if (!response.ok) {
+      throw new ApiError(
+        response.status,
+        catalogErrors[response.status] ??
+          'EventScout is temporarily unavailable. Please try again.',
+      )
+    }
+
+    return (await response.json()) as T
+  } catch (error) {
+    if (signal.aborted || error instanceof ApiError) throw error
+    throw new ApiError(0, 'Cannot reach EventScout. Please try again.')
   }
 }

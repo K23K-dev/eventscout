@@ -23,11 +23,6 @@ app.add_middleware(
 )
 
 
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
-
-
 async def get_catalog() -> AsyncIterator[EventRepository]:
     try:
         async with (
@@ -43,6 +38,11 @@ async def get_catalog() -> AsyncIterator[EventRepository]:
 
 
 Catalog = Annotated[EventRepository, Depends(get_catalog)]
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
 
 
 @app.get("/api/events")

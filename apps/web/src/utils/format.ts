@@ -18,12 +18,48 @@ export const locationLabels = {
   unknown: 'Location not listed',
 }
 
-export function today() {
-  return format(new Date(), 'yyyy-MM-dd', { in: atlanta })
+export function dateWindow(params: URLSearchParams) {
+  const from = params.get('date_from')
+  const to = params.get('date_to')
+  const start = isDate(from) ? from : today()
+  return { start, end: isDate(to) ? addDays(to, -1) : addDays(start, 29) }
 }
 
-function calendarDate(value: string) {
-  return value.length === 10 ? value : format(value, 'yyyy-MM-dd', { in: atlanta })
+export function dateRange(start: string, end: string) {
+  return start === end ? formatDate(start) : `${formatDate(start)} – ${formatDate(end)}`
+}
+
+export function whenLabel(event: Event, now: number) {
+  const start = event.all_day ? event.start_date : event.starts_at
+  if (!start) return 'Date TBA'
+
+  const end = event.all_day && event.end_date ? addDays(event.end_date, -1) : event.ends_at
+  const day = (value: string) => formatDate(value, 'EEE, MMM d')
+
+  if (end) {
+    const startDay = calendarDate(start)
+    const currentDay = today()
+    if (startDay < currentDay && (event.all_day ? end >= currentDay : Date.parse(end) > now))
+      return `Until ${formatDate(end)}`
+
+    if (startDay !== calendarDate(end)) return `${day(start)} – ${day(end)}`
+  }
+
+  return `${day(start)} · ${event.all_day ? 'All day' : timeRange(start, end)}`
+}
+
+export function googleCalendarUrl(event: Event) {
+  const dates = calendarDates(event)
+  if (!dates) return null
+
+  const details = [event.summary, event.registration_url || event.source_url]
+    .filter(Boolean)
+    .join('\n\n')
+  return `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: 'TEMPLATE', text: event.title, dates: dates.join('/'), details, location: event.venue ?? '', ctz: timezone })}`
+}
+
+export function today() {
+  return format(new Date(), 'yyyy-MM-dd', { in: atlanta })
 }
 
 export function addDays(date: string, days: number) {
@@ -41,25 +77,22 @@ function isDate(value: string | null): value is string {
   )
 }
 
-export function dateWindow(params: URLSearchParams) {
-  const from = params.get('date_from')
-  const to = params.get('date_to')
-  const start = isDate(from) ? from : today()
-  return { start, end: isDate(to) ? addDays(to, -1) : addDays(start, 29) }
-}
-
 function formatDate(value: string, pattern = 'MMM d') {
   return format(value.length === 10 ? parseISO(value) : atlanta(value), pattern)
 }
 
-export function dateRange(start: string, end: string) {
-  return start === end ? formatDate(start) : `${formatDate(start)} – ${formatDate(end)}`
+function calendarDate(value: string) {
+  return value.length === 10 ? value : format(value, 'yyyy-MM-dd', { in: atlanta })
 }
 
-function span(event: Event) {
-  const start = event.all_day ? event.start_date : event.starts_at
-  const end = event.all_day && event.end_date ? addDays(event.end_date, -1) : event.ends_at
-  return { start, end, multipleDays: !!(start && end && calendarDate(start) !== calendarDate(end)) }
+function timeRange(startsAt: string, endsAt: string | null) {
+  const start = clock(startsAt)
+  if (!endsAt) return `${start.time} ${start.period}`
+
+  const end = clock(endsAt)
+  return start.period === end.period
+    ? `${start.time}–${end.time} ${end.period}`
+    : `${start.time} ${start.period} – ${end.time} ${end.period}`
 }
 
 function clock(value: string) {
@@ -70,37 +103,6 @@ function clock(value: string) {
   }
 }
 
-function timeRange(event: Event) {
-  if (event.all_day) return 'All day'
-  if (!event.starts_at) return 'Time TBA'
-  const start = clock(event.starts_at)
-  if (!event.ends_at || calendarDate(event.ends_at) !== calendarDate(event.starts_at))
-    return `${start.time} ${start.period}`
-  const end = clock(event.ends_at)
-  return start.period === end.period
-    ? `${start.time}–${end.time} ${end.period}`
-    : `${start.time} ${start.period} – ${end.time} ${end.period}`
-}
-
-export function whenLabel(event: Event, now: number) {
-  const { start, end, multipleDays } = span(event)
-  if (!start) return 'Date TBA'
-  const day = (value: string) => formatDate(value, 'EEE, MMM d')
-  if (
-    end &&
-    calendarDate(start) < today() &&
-    (event.all_day ? end >= today() : Date.parse(end) > now)
-  )
-    return `Until ${formatDate(end)}`
-  return multipleDays ? `${day(start)} – ${day(end!)}` : `${day(start)} · ${timeRange(event)}`
-}
-
-const stamp = (value: string) =>
-  new Date(value)
-    .toISOString()
-    .replace(/[-:]/g, '')
-    .replace(/\.\d{3}/, '')
-
 function calendarDates(event: Event): [string, string] | null {
   if (event.all_day && event.start_date) {
     return [
@@ -108,6 +110,7 @@ function calendarDates(event: Event): [string, string] | null {
       (event.end_date ?? addDays(event.start_date, 1)).replaceAll('-', ''),
     ]
   }
+
   if (!event.starts_at) return null
   return [
     stamp(event.starts_at),
@@ -115,11 +118,8 @@ function calendarDates(event: Event): [string, string] | null {
   ]
 }
 
-export function googleCalendarUrl(event: Event) {
-  const dates = calendarDates(event)
-  if (!dates) return null
-  const details = [event.summary, event.registration_url || event.source_url]
-    .filter(Boolean)
-    .join('\n\n')
-  return `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: 'TEMPLATE', text: event.title, dates: dates.join('/'), details, location: event.venue ?? '', ctz: timezone })}`
-}
+const stamp = (value: string) =>
+  new Date(value)
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}/, '')
