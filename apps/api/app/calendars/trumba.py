@@ -78,9 +78,7 @@ def parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
         ends_at = finishes if finishes != begins else None
 
     registration = event.signUpUrl or fields.get("registration / r.s.v.p. link", "")
-    price_status, price_details = price(
-        text(fields.get("cost", "")), event.requiresPayment, description
-    )
+    price_status, price_details = price(text(fields.get("cost", "")), event.requiresPayment, description)
 
     def labels(*keys: str) -> list[str]:
         values = (text(fields[key]) for key in keys if key in fields)
@@ -111,9 +109,7 @@ def parse_item(raw: dict[str, JsonValue]) -> ParsedEvent:
     )
 
 
-async def collect(
-    client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
-) -> SourceCollection:
+async def collect(client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime) -> SourceCollection:
     start = window_start.astimezone(ATLANTA).date()
     params = {
         "startdate": f"{start:%Y%m%d}",

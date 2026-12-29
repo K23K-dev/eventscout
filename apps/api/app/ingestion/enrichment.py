@@ -32,7 +32,10 @@ def listing_json(title: str, tags: list[str], description: str) -> str:
 
 
 async def summarize_one(
-    openai: AsyncOpenAI, model: str, listing: str, semaphore: asyncio.Semaphore
+    openai: AsyncOpenAI,
+    model: str,
+    listing: str,
+    semaphore: asyncio.Semaphore,
 ) -> Enrichment | None:
     async with semaphore:
         try:
@@ -80,10 +83,7 @@ async def summarize(
                 """INSERT INTO eventscout.event_enrichments
                    (content_hash, prompt_version, summary, topics, model)
                    VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                [
-                    (key, PROMPT_VERSION, result.summary, result.topics, model)
-                    for key, result in summaries.items()
-                ],
+                [(key, PROMPT_VERSION, result.summary, result.topics, model) for key, result in summaries.items()],
             )
 
     for result in results:

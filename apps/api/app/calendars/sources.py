@@ -19,50 +19,50 @@ class CalendarSource:
     collect: Collector
 
 
+# Create a CalendarSource from the calendar details and collector
 def source(slug: str, publisher: str, url: str, collect: Collector) -> CalendarSource:
     config = SourceInput(slug=slug, publisher=publisher, url=url)
     return CalendarSource(config, collect)
 
 
-def localist_source(
-    slug: str, publisher: str, url: str, feed: str = "calendar.ics"
-) -> CalendarSource:
-    collect = partial(ical.collect_localist, url=f"{url}/{feed}")
+# Configure a Localist calendar using its iCalendar feed
+def localist_source(slug: str, publisher: str, url: str, feed: str = "calendar.ics") -> CalendarSource:
+    collect = partial(ical.collect_localist, url=f"{url}/{feed}")  # Pre-fill the feed URL
     return source(slug, publisher, url, collect)
 
 
+# Configure a library calendar using Communico
 def library_source(slug: str, publisher: str, library: str) -> CalendarSource:
     url = f"{ical.LIBRARY_URLS[library]}/events"
     return source(slug, publisher, url, partial(ical.collect_communico, library=library))
 
 
+# Configure a Carbonhouse calendar with a fallback venue
 def carbonhouse_source(slug: str, publisher: str, url: str, venue: str) -> CalendarSource:
     collect = partial(carbonhouse.collect, calendar_url=url, default_venue=venue)
     return source(slug, publisher, url, collect)
 
 
-def tribe_source(
-    slug: str, publisher: str, url: str, collect: Collector = tribe.collect
-) -> CalendarSource:
+# Configure a Tribe calendar using its WordPress REST API
+def tribe_source(slug: str, publisher: str, url: str, collect: Collector = tribe.collect) -> CalendarSource:
     endpoint = urljoin(url, "/wp-json/tribe/events/v1/events")
     return source(slug, publisher, url, partial(collect, api_url=endpoint))
 
 
-ARTSATL_EXCLUDED_CITIES = frozenset(
-    {
-        "athens",
-        "chattanooga",
-        "columbus",
-        "gainesville",
-        "highlands",
-        "lagrange",
-        "macon",
-        "rabun gap",
-        "rome",
-        "savannah",
-        "summerville",
-    }
-)
+# Exclude ArtsATL events outside the Atlanta area
+ARTSATL_EXCLUDED_CITIES = {
+    "athens",
+    "chattanooga",
+    "columbus",
+    "gainesville",
+    "highlands",
+    "lagrange",
+    "macon",
+    "rabun gap",
+    "rome",
+    "savannah",
+    "summerville",
+}
 
 SOURCES = (
     source(

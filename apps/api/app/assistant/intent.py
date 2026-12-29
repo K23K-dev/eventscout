@@ -84,7 +84,11 @@ class ChatContext:
     today: date
 
     async def structured[T: BaseModel](
-        self, instructions: str, context: dict[str, Any], schema: type[T], timeout: float
+        self,
+        instructions: str,
+        context: dict[str, Any],
+        schema: type[T],
+        timeout: float,
     ) -> T:
         today = self.today
         response = await self.openai.responses.parse(

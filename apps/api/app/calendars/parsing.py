@@ -90,7 +90,10 @@ PAID_ADMISSION = re.compile(
 
 
 def cost_price(
-    cost: str | None, description: str = "", *, free_label: str | None = None
+    cost: str | None,
+    description: str = "",
+    *,
+    free_label: str | None = None,
 ) -> tuple[PriceStatus, str | None]:
     cost = " ".join((cost or "").split())
     value = cost.casefold()
@@ -115,9 +118,7 @@ def cost_price(
         return ("conditional" if has_free_option else "paid"), cost
 
     if mentions_free or amounts:
-        qualified = re.search(
-            r"\b(?:for|with|members?|students?|donations?|suggested|varies|except)\b", value
-        )
+        qualified = re.search(r"\b(?:for|with|members?|students?|donations?|suggested|varies|except)\b", value)
         return ("conditional" if qualified else "free"), cost
 
     if re.search(r"\b(?:varies|donations?|members?|included (?:in|with))\b", value):
@@ -134,9 +135,7 @@ def described_price(description: str) -> tuple[PriceStatus, str | None]:
     return "free", match[0]
 
 
-async def fetch_bytes(
-    client: httpx.AsyncClient, url: str, *, params: dict[str, str] | None = None
-) -> bytes:
+async def fetch_bytes(client: httpx.AsyncClient, url: str, *, params: dict[str, str] | None = None) -> bytes:
     async def get() -> httpx.Response:
         async with asyncio.timeout(60):
             return await client.get(url, params=params)
@@ -151,7 +150,11 @@ async def fetch_bytes(
 
 
 async def fetch_pages[T](
-    client: httpx.AsyncClient, urls: list[str], *, parse: Callable[[bytes], T], delay: float
+    client: httpx.AsyncClient,
+    urls: list[str],
+    *,
+    parse: Callable[[bytes], T],
+    delay: float,
 ) -> list[T | BaseException]:
     semaphore = asyncio.Semaphore(2)
 

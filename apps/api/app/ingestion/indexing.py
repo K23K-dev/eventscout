@@ -115,28 +115,18 @@ def plan_batch(jobs: list[dict[str, Any]], now: datetime) -> Batch:
         )
         batch.upserts.append(item)
         if item.summary is None:
-            batch.unsummarized[item.content_hash] = listing_json(
-                row["title"], row["tags"], row["description"]
-            )
+            batch.unsummarized[item.content_hash] = listing_json(row["title"], row["tags"], row["description"])
     return batch
 
 
-async def write_vectors(
-    openai: AsyncOpenAI,
-    index: AsyncIndex,
-    batch: Batch,
-    generated: dict[str, Enrichment],
-) -> None:
+async def write_vectors(openai: AsyncOpenAI, index: AsyncIndex, batch: Batch, generated: dict[str, Enrichment]) -> None:
     if batch.upserts:
         response = await openai.embeddings.create(
             model=EMBEDDING_MODEL,
             input=[item.embedding_text(generated) for item in batch.upserts],
         )
 
-        documents = [
-            item.document(vector.embedding)
-            for item, vector in zip(batch.upserts, response.data, strict=True)
-        ]
+        documents = [item.document(vector.embedding) for item, vector in zip(batch.upserts, response.data, strict=True)]
         await index.documents.upsert(namespace=NAMESPACE, documents=documents)
 
     if batch.removals:
@@ -155,9 +145,7 @@ async def run_indexing(settings: Settings) -> IndexReport:
             batch = plan_batch(jobs, datetime.now(UTC))
 
             try:
-                generated = await summarize(
-                    connection, openai, settings.openai_model, batch.unsummarized
-                )
+                generated = await summarize(connection, openai, settings.openai_model, batch.unsummarized)
                 report.enriched += len(generated)
                 report.rejected += len(batch.unsummarized) - len(generated)
                 await write_vectors(openai, index, batch, generated)

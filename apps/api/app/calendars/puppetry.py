@@ -62,9 +62,7 @@ def parse_month(html: bytes, result: SourceCollection) -> None:
             result.events.append(performance(card))
 
 
-async def collect(
-    client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
-) -> SourceCollection:
+async def collect(client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime) -> SourceCollection:
     result = SourceCollection()
     for index, month in enumerate(months(window_start, window_end)):
         if index:

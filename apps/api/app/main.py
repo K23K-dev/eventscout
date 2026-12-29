@@ -39,9 +39,7 @@ async def get_catalog() -> AsyncIterator[EventRepository]:
             yield EventRepository(connection)
     except (DatabaseError, TimeoutError) as exc:
         logger.warning("Event catalog request failed: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=503, detail="The event catalog is temporarily unavailable."
-        ) from None
+        raise HTTPException(status_code=503, detail="The event catalog is temporarily unavailable.") from None
 
 
 Catalog = Annotated[EventRepository, Depends(get_catalog)]

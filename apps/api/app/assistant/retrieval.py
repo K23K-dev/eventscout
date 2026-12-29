@@ -81,9 +81,7 @@ def words(value: str) -> str:
     return " ".join(re.findall(r"\w+", value.casefold()))
 
 
-async def search_events(
-    settings: Settings, openai: AsyncOpenAI, search: SearchState
-) -> list[EventResponse]:
+async def search_events(settings: Settings, openai: AsyncOpenAI, search: SearchState) -> list[EventResponse]:
     filters = search.filters()
     query = search.query.strip()
     keywords = search.keyword_query().strip()
@@ -110,9 +108,7 @@ async def search_events(
     return distinct([by_id[event_id] for event_id in ranked_ids if event_id in by_id])
 
 
-async def vector_ranking(
-    openai: AsyncOpenAI, settings: Settings, query: str, filters: EventFilters
-) -> list[UUID]:
+async def vector_ranking(openai: AsyncOpenAI, settings: Settings, query: str, filters: EventFilters) -> list[UUID]:
     try:
         response = await openai.embeddings.create(
             model=EMBEDDING_MODEL,

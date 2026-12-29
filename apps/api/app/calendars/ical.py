@@ -59,9 +59,7 @@ def calendar_event(event: Event, communico_base: str | None) -> ParsedEvent:
         venue=venue or None,
         location_kind=location_kind(venue),
         tags=event.categories,
-        source_url=HttpUrl(
-            f"{communico_base}/event/{uid}" if communico_base else calendar_text(event, "URL")
-        ),
+        source_url=HttpUrl(f"{communico_base}/event/{uid}" if communico_base else calendar_text(event, "URL")),
         status="cancelled" if status == "CANCELLED" else "scheduled",
     )
 

@@ -120,8 +120,11 @@ async def collect(
     window_start: datetime,
     window_end: datetime,
     crawl_delay: float = 1,
-    excluded_cities: frozenset[str] = frozenset(),
+    excluded_cities: set[str] | None = None,
 ) -> SourceCollection:
+    if excluded_cities is None:
+        excluded_cities = set()
+
     result = SourceCollection()
     params = {
         "per_page": "50",

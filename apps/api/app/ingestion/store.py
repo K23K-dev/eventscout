@@ -13,17 +13,14 @@ from app.settings import Settings
 FIELDS = (*EventContent.model_fields, "content_hash")
 COLUMNS = sql.SQL(", ").join(map(sql.Identifier, FIELDS))
 VALUES = sql.SQL(", ").join(map(sql.Placeholder, FIELDS))
-INSERT = sql.SQL("INSERT INTO eventscout.event_occurrences (id, {}) VALUES (%(id)s, {})").format(
-    COLUMNS, VALUES
-)
-UPDATE = sql.SQL("UPDATE eventscout.event_occurrences SET ({}) = ({}) WHERE id = %(id)s").format(
-    COLUMNS, VALUES
-)
+INSERT = sql.SQL("INSERT INTO eventscout.event_occurrences (id, {}) VALUES (%(id)s, {})").format(COLUMNS, VALUES)
+UPDATE = sql.SQL("UPDATE eventscout.event_occurrences SET ({}) = ({}) WHERE id = %(id)s").format(COLUMNS, VALUES)
 
 
 @asynccontextmanager
 async def stage_connection(
-    settings: Settings, stage: Literal["catalog-import", "search-index"]
+    settings: Settings,
+    stage: Literal["catalog-import", "search-index"],
 ) -> AsyncIterator[AsyncConnection[dict[str, Any]]]:
     async with settings.connect() as connection:
         cursor = await connection.execute(
@@ -54,9 +51,7 @@ class EventStore:
             ),
         )
         return {
-            (row["source_id"], row["external_id"]): StoredEvent(
-                row["event_id"], row["content_hash"]
-            )
+            (row["source_id"], row["external_id"]): StoredEvent(row["event_id"], row["content_hash"])
             for row in await cursor.fetchall()
         }
 
@@ -76,9 +71,7 @@ class EventStore:
         )
         return {row["slug"]: row["id"] for row in await cursor.fetchall()}
 
-    async def upsert_group(
-        self, group: list[Observation], stored: StoredEvents, observed_at: datetime
-    ) -> None:
+    async def upsert_group(self, group: list[Observation], stored: StoredEvents, observed_at: datetime) -> None:
         content = group[0].event.content
         matches = list(dict.fromkeys(stored[item.key] for item in group if item.key in stored))
         primary = matches[0] if matches else None
@@ -115,13 +108,8 @@ class EventStore:
             (event_id, merged, merged),
         )
 
-    async def save_listings(
-        self, event_id: UUID, group: list[Observation], observed_at: datetime
-    ) -> None:
-        rows = [
-            (event_id, item.source_id, item.event.external_id, observed_at, item.event.image_url)
-            for item in group
-        ]
+    async def save_listings(self, event_id: UUID, group: list[Observation], observed_at: datetime) -> None:
+        rows = [(event_id, item.source_id, item.event.external_id, observed_at, item.event.image_url) for item in group]
         async with self.connection.cursor() as records:
             await records.executemany(
                 """

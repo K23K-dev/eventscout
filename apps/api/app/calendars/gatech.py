@@ -22,9 +22,7 @@ ACADEMIC_NOTICE = re.compile(
 )
 
 
-async def collect(
-    client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
-) -> SourceCollection:
+async def collect(client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime) -> SourceCollection:
     result = SourceCollection()
     urls = [f"https://calendar.gatech.edu/taxonomy/term/{term}/feed" for term in FEEDS]
     feeds = await fetch_pages(client, urls, parse=parse_feed, delay=0)
@@ -34,9 +32,7 @@ async def collect(
             continue
         result.records_seen += parsed.records_seen
         result.issues.extend(parsed.issues)
-        result.events.extend(
-            event for event in parsed.events if not ACADEMIC_NOTICE.search(event.content.title)
-        )
+        result.events.extend(event for event in parsed.events if not ACADEMIC_NOTICE.search(event.content.title))
     return result
 
 

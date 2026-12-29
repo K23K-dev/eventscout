@@ -37,7 +37,9 @@ class ImportReport:
 
 
 async def collect(
-    start: datetime, end: datetime, source_ids: dict[str, UUID]
+    start: datetime,
+    end: datetime,
+    source_ids: dict[str, UUID],
 ) -> tuple[list[Observation], list[SourceReport]]:
     async with httpx.AsyncClient(
         headers={"User-Agent": "EventScout/0.1 (public calendar event discovery)"},
@@ -76,7 +78,10 @@ async def collect(
 
 
 def prepare_groups(
-    observations: list[Observation], stored: StoredEvents, start: datetime, end: datetime
+    observations: list[Observation],
+    stored: StoredEvents,
+    start: datetime,
+    end: datetime,
 ) -> tuple[list[list[Observation]], int]:
     def overlaps(item: Observation) -> bool:
         return in_window(item.event.content, start, end)

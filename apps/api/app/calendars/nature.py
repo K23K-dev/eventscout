@@ -36,11 +36,7 @@ def tree_event(card: Tag, month: date) -> ParsedEvent:
     if begins.month != month.month:
         raise ValueError("Calendar ignored its month filter")
 
-    tags = [
-        name
-        for name in ("education", "volunteer", "community")
-        if card.select_one(f".circle.{name}") is not None
-    ]
+    tags = [name for name in ("education", "volunteer", "community") if card.select_one(f".circle.{name}") is not None]
 
     content = EventContent(
         title=text(card, "h3"),
@@ -55,9 +51,7 @@ def tree_event(card: Tag, month: date) -> ParsedEvent:
     return ParsedEvent(event_id[1], content)
 
 
-async def collect_trees(
-    client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime
-) -> SourceCollection:
+async def collect_trees(client: httpx.AsyncClient, *, window_start: datetime, window_end: datetime) -> SourceCollection:
     result = SourceCollection()
     for month in months(window_start, window_end):
         feed_url = f"{TREES_URL}?month={month:%Y%m}"

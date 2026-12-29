@@ -43,9 +43,7 @@ class EventFilters(BaseModel):
     def validate_window(self) -> Self:
         days = (self.end_date - self.date_from).days
         if not 1 <= days <= MAX_SEARCH_DAYS:
-            raise ValueError(
-                f"date_to must be after date_from and no more than {MAX_SEARCH_DAYS} days later"
-            )
+            raise ValueError(f"date_to must be after date_from and no more than {MAX_SEARCH_DAYS} days later")
         return self
 
 
@@ -104,8 +102,7 @@ class EventRepository:
 
     async def get(self, event_id: UUID) -> EventResponse | None:
         events = await self.cards(
-            "id = (SELECT COALESCE(merged_into, id) FROM eventscout.event_occurrences "
-            "WHERE id = %(id)s)",
+            "id = (SELECT COALESCE(merged_into, id) FROM eventscout.event_occurrences WHERE id = %(id)s)",
             {"id": event_id},
         )
         return events[0] if events else None

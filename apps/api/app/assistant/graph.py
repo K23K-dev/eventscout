@@ -76,9 +76,7 @@ def build_graph(settings: Settings) -> CompiledStateGraph[Turn, ChatContext, Tur
     async def explain(state: Turn, runtime: Runtime[ChatContext]) -> Turn:
         if not state["evidence"]:
             return {"draft": None}
-        candidates = [
-            event_evidence(n, event) for n, event in enumerate(state["evidence"], start=1)
-        ]
+        candidates = [event_evidence(n, event) for n, event in enumerate(state["evidence"], start=1)]
         context = {"search": describe_search(state["search"]), "candidates": candidates}
         try:
             draft = await runtime.context.structured(INSTRUCTIONS, context, Draft, 30)

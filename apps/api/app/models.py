@@ -97,9 +97,7 @@ class EventContent(FrozenModel):
             return data
 
         title = data.get("title", "")
-        if isinstance(title, str) and re.match(
-            r"[\s*(\[]*(?:cancelled|canceled)\b", title, re.IGNORECASE
-        ):
+        if isinstance(title, str) and re.match(r"[\s*(\[]*(?:cancelled|canceled)\b", title, re.IGNORECASE):
             return {**data, "status": "cancelled"}
         return data
 
@@ -126,9 +124,7 @@ class EventContent(FrozenModel):
         if not self.venue:
             return False
 
-        match = re.search(
-            r"\b(?:room|rm|suite|ste|unit|floor|level|studio|lab)\b", self.venue, re.IGNORECASE
-        )
+        match = re.search(r"\b(?:room|rm|suite|ste|unit|floor|level|studio|lab)\b", self.venue, re.IGNORECASE)
         return match is not None
 
     # Hash the normalized fields so ingestion can skip rewriting unchanged events

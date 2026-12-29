@@ -40,9 +40,7 @@ def sign_in_dependency(supabase_url: str | None) -> Callable[[BearerToken], Awai
     issuer = f"{(supabase_url or '').rstrip('/')}/auth/v1"
     keys = None
     if supabase_url:
-        keys = jwt.PyJWKClient(
-            f"{issuer}/.well-known/jwks.json", lifespan=600, timeout=5, cooldown_duration=60
-        )
+        keys = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", lifespan=600, timeout=5, cooldown_duration=60)
 
     async def signed_in(credentials: BearerToken) -> None:
         if credentials is None:

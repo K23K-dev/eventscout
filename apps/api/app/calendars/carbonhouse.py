@@ -57,9 +57,7 @@ def showing_start(showing: Tag) -> datetime | None:
             return None
         if match := SHOWING_DATETIME.search(title):
             return local_time(match[0])
-    month, day, year, hour = (
-        text(showing, f".m-date__{part}") for part in ("month", "day", "year", "hour")
-    )
+    month, day, year, hour = (text(showing, f".m-date__{part}") for part in ("month", "day", "year", "hour"))
     if not all((month, day, year)) or not EXPLICIT_TIME.search(hour):
         raise ValueError("Missing explicit showing date or time")
     return local_time(f"{month} {day} {year} {hour}")
@@ -112,9 +110,7 @@ def parse_detail(html: bytes, url: str, default_venue: str, result: SourceCollec
             ends_at = showing_end(schema, starts_at) if len(showings) == 1 else None
 
             ticket = showing.select_one("a.tickets[href]")
-            cancelled = event_cancelled or any(
-                CANCELLED.fullmatch(label) for label in showing.stripped_strings
-            )
+            cancelled = event_cancelled or any(CANCELLED.fullmatch(label) for label in showing.stripped_strings)
 
             content = EventContent(
                 title=title,
@@ -133,12 +129,7 @@ def parse_detail(html: bytes, url: str, default_venue: str, result: SourceCollec
             result.events.append(ParsedEvent(f"showing:{showing_id}", content, image_url=picture))
 
 
-def detail_urls(
-    data: bytes,
-    origin: str,
-    first_day: date,
-    last_day: date,
-) -> Iterator[str]:
+def detail_urls(data: bytes, origin: str, first_day: date, last_day: date) -> Iterator[str]:
     calendar = json.loads(data)
     if not isinstance(calendar, dict):
         return
